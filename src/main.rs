@@ -50,6 +50,16 @@ enum Command {
         #[arg(long, default_value_t = 24)]
         hours: i64,
     },
+    /// 利用者を削除する（退会）。メールアカウントの認証情報、パスキー、接続中のクライアントも消える。
+    DeleteUser {
+        #[command(flatten)]
+        admin: AdminArgs,
+        #[arg(long)]
+        user: String,
+        /// 確認のため、利用者IDをもう一度指定する。
+        #[arg(long)]
+        confirm: String,
+    },
     /// 利用者の一覧を出す。
     Users {
         #[command(flatten)]
@@ -161,6 +171,20 @@ async fn main() -> Result<()> {
             eprintln!(
                 "{hours} 時間有効、1 回限りの復旧リンクです。本人確認をしてから渡してください。"
             );
+            Ok(())
+        }
+        Command::DeleteUser {
+            admin,
+            user,
+            confirm,
+        } => {
+            if user != confirm {
+                bail!("--confirm must repeat the user ID");
+            }
+            if !admin.store()?.delete_user(&user)? {
+                bail!("no such user: {user}");
+            }
+            eprintln!("deleted user {user}");
             Ok(())
         }
         Command::Users { admin } => {

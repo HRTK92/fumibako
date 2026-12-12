@@ -83,12 +83,32 @@ struct GrantRow {
     last_used: String,
 }
 
+struct MailAccountRow {
+    id: String,
+    service: &'static str,
+    email: String,
+    created: String,
+    error: Option<String>,
+}
+
 #[derive(Template)]
 #[template(path = "account.html")]
 struct AccountPage<'a> {
     user_name: &'a str,
     passkeys: Vec<PasskeyRow>,
     grants: Vec<GrantRow>,
+    accounts: Vec<MailAccountRow>,
+    outlook_enabled: bool,
+}
+
+/// 画面に出すサービス名。
+pub fn service_label(provider: &str) -> &'static str {
+    match provider {
+        "gmail" => "Gmail",
+        "icloud" => "iCloud",
+        "outlook" => "Outlook.com",
+        _ => "不明",
+    }
 }
 
 fn render(t: impl Template) -> Response {
@@ -210,8 +230,20 @@ async fn home(State(state): State<Shared>, headers: HeaderMap) -> Response {
     };
     let passkeys = state.store.list_passkeys(&user.id).unwrap_or_default();
     let grants = state.store.list_grants(&user.id).unwrap_or_default();
+    let accounts = state.store.list_mail_accounts(&user.id).unwrap_or_default();
     render(AccountPage {
         user_name: &user.display_name,
+        outlook_enabled: state.outlook.is_some(),
+        accounts: accounts
+            .into_iter()
+            .map(|a| MailAccountRow {
+                id: a.id,
+                service: service_label(&a.provider),
+                email: a.email,
+                created: format_time(a.created_at),
+                error: a.last_error,
+            })
+            .collect(),
         passkeys: passkeys
             .into_iter()
             .map(|p| PasskeyRow {

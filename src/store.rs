@@ -67,6 +67,18 @@ CREATE TABLE IF NOT EXISTS access_tokens (
     grant_id      TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
     expires_at    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mail_accounts (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider      TEXT NOT NULL,
+    email         TEXT NOT NULL,
+    secret        BLOB NOT NULL,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    last_error    TEXT,
+    UNIQUE (user_id, provider, email)
+);
+CREATE INDEX IF NOT EXISTS mail_accounts_user ON mail_accounts(user_id);
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     token_hash    BLOB PRIMARY KEY,
     grant_id      TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
@@ -127,6 +139,18 @@ pub struct AccessContext {
     pub grant_id: String,
     pub client_id: String,
     pub scope: String,
+}
+
+/// メールアカウント。`secret` はユーザーのデータ鍵で暗号化した認証情報。
+#[derive(Debug, Clone)]
+pub struct MailAccount {
+    pub id: String,
+    pub user_id: String,
+    pub provider: String,
+    pub email: String,
+    pub secret: Vec<u8>,
+    pub created_at: i64,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +322,115 @@ impl Store {
             params![cred_id, user_id],
         )?;
         tx.commit()?;
+        Ok(n == 1)
+    }
+
+    pub fn delete_user(&self, user_id: &str) -> Result<bool> {
+        // 関連する行は外部キーの ON DELETE CASCADE で消える。
+        let n = self
+            .conn()
+            .execute("DELETE FROM users WHERE id = ?1", [user_id])?;
+        Ok(n == 1)
+    }
+
+    // ---- メールアカウント ----
+
+    /// アカウントを追加する。同じ利用者・サービス・アドレスがあれば認証情報を置き換える。
+    /// `encrypt` はアカウントIDを受け取り暗号文を返す（IDをAADに入れるため）。
+    pub fn upsert_mail_account(
+        &self,
+        user_id: &str,
+        provider: &str,
+        email: &str,
+        encrypt: impl FnOnce(&str) -> Result<Vec<u8>>,
+    ) -> Result<String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM mail_accounts WHERE user_id = ?1 AND provider = ?2 AND email = ?3",
+                params![user_id, provider, email],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let t = now();
+        let id = match existing {
+            Some(id) => {
+                let secret = encrypt(&id)?;
+                tx.execute(
+                    "UPDATE mail_accounts SET secret = ?2, updated_at = ?3, last_error = NULL WHERE id = ?1",
+                    params![id, secret, t],
+                )?;
+                id
+            }
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let secret = encrypt(&id)?;
+                tx.execute(
+                    "INSERT INTO mail_accounts (id, user_id, provider, email, secret, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![id, user_id, provider, email, secret, t],
+                )?;
+                id
+            }
+        };
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn list_mail_accounts(&self, user_id: &str) -> Result<Vec<MailAccount>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, provider, email, secret, created_at, last_error FROM mail_accounts \
+             WHERE user_id = ?1 ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map([user_id], mail_account_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// 利用者自身のアカウントだけを返す。他人のアカウントIDなら None。
+    pub fn mail_account(&self, user_id: &str, account_id: &str) -> Result<Option<MailAccount>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id, user_id, provider, email, secret, created_at, last_error FROM mail_accounts \
+                 WHERE id = ?1 AND user_id = ?2",
+                params![account_id, user_id],
+                mail_account_row,
+            )
+            .optional()?)
+    }
+
+    /// 認証情報を差し替える（Outlookのリフレッシュトークンの交換など）。
+    pub fn update_mail_secret(&self, user_id: &str, account_id: &str, secret: &[u8]) -> Result<()> {
+        self.conn().execute(
+            "UPDATE mail_accounts SET secret = ?3, updated_at = ?4, last_error = NULL \
+             WHERE id = ?1 AND user_id = ?2",
+            params![account_id, user_id, secret, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_mail_error(
+        &self,
+        user_id: &str,
+        account_id: &str,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE mail_accounts SET last_error = ?3 WHERE id = ?1 AND user_id = ?2",
+            params![account_id, user_id, error],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_mail_account(&self, user_id: &str, account_id: &str) -> Result<bool> {
+        let n = self.conn().execute(
+            "DELETE FROM mail_accounts WHERE id = ?1 AND user_id = ?2",
+            params![account_id, user_id],
+        )?;
         Ok(n == 1)
     }
 
@@ -613,6 +746,18 @@ impl Store {
     }
 }
 
+fn mail_account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MailAccount> {
+    Ok(MailAccount {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        provider: r.get(2)?,
+        email: r.get(3)?,
+        secret: r.get(4)?,
+        created_at: r.get(5)?,
+        last_error: r.get(6)?,
+    })
+}
+
 fn cred_bytes(p: &Passkey) -> &[u8] {
     p.cred_id().as_ref()
 }
@@ -782,6 +927,44 @@ mod tests {
         let t = s.issue_tokens(&g, -1, 600).unwrap();
         assert!(s.authenticate(&t.access_token).unwrap().is_none());
         s.purge_expired().unwrap();
+    }
+
+    #[test]
+    fn mail_accounts_are_scoped_to_owner() {
+        let s = store_with_user("u1");
+        s.create_user("u2", "u2", b"w").unwrap();
+        let id = s
+            .upsert_mail_account("u1", "gmail", "a@gmail.com", |id| {
+                Ok(id.as_bytes().to_vec())
+            })
+            .unwrap();
+        // 同じアドレスの再追加は置き換え（IDは変わらない）
+        let again = s
+            .upsert_mail_account("u1", "gmail", "a@gmail.com", |_| Ok(b"new".to_vec()))
+            .unwrap();
+        assert_eq!(id, again);
+        assert_eq!(s.mail_account("u1", &id).unwrap().unwrap().secret, b"new");
+        assert_eq!(s.list_mail_accounts("u1").unwrap().len(), 1);
+        // 他人からは見えず、消せない
+        assert!(s.mail_account("u2", &id).unwrap().is_none());
+        assert!(s.list_mail_accounts("u2").unwrap().is_empty());
+        assert!(!s.delete_mail_account("u2", &id).unwrap());
+        s.update_mail_secret("u2", &id, b"evil").unwrap();
+        assert_eq!(s.mail_account("u1", &id).unwrap().unwrap().secret, b"new");
+        assert!(s.delete_mail_account("u1", &id).unwrap());
+        assert!(s.mail_account("u1", &id).unwrap().is_none());
+    }
+
+    #[test]
+    fn deleting_user_removes_everything() {
+        let s = store_with_user("u1");
+        s.upsert_mail_account("u1", "icloud", "a@icloud.com", |_| Ok(b"x".to_vec()))
+            .unwrap();
+        let g = s.create_grant("u1", "cid", "C").unwrap();
+        let t = s.issue_tokens(&g, 60, 600).unwrap();
+        assert!(s.delete_user("u1").unwrap());
+        assert!(s.list_mail_accounts("u1").unwrap().is_empty());
+        assert!(s.authenticate(&t.access_token).unwrap().is_none());
     }
 
     #[test]

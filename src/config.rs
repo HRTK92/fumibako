@@ -40,6 +40,16 @@ pub struct ServeArgs {
         default_value = "claude.ai,claude.com"
     )]
     pub cimd_allowed_hosts: Vec<String>,
+    /// Outlook.com 連携用に Microsoft Entra で登録したアプリのクライアントID。
+    /// 未設定なら Outlook は使えない。
+    #[arg(long, env = "MS_CLIENT_ID")]
+    pub ms_client_id: Option<String>,
+    /// そのアプリのクライアントシークレットを書いたファイル（Webアプリとして登録した場合）。
+    #[arg(long, env = "MS_CLIENT_SECRET_FILE")]
+    pub ms_client_secret_file: Option<PathBuf>,
+    /// Microsoft のテナント。個人用アカウントは consumers。
+    #[arg(long, env = "MS_TENANT", default_value = "consumers")]
+    pub ms_tenant: String,
 }
 
 /// 検証済みの設定。

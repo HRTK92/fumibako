@@ -23,3 +23,7 @@ th { color: var(--muted); font-weight: 500; }
 .notice { background: var(--warn-bg); border-radius: 8px; padding: 4px 16px; margin: 16px 0; }
 .notice h2 { margin-top: 12px; }
 .actions { margin-top: 24px; }
+select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); }
+input[type=email], input[type=password] { font: inherit; width: 100%; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); }
+details.add { margin: 16px 0; }
+details.add summary { cursor: pointer; color: var(--accent); }

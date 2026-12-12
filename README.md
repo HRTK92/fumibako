@@ -10,7 +10,7 @@ Gmail、iCloud、Outlook.com をまとめて扱う Rust 製のメール MCP サ�
 | --- | --- | --- |
 | 1 | メール接続の検証（3社の IMAP 取得と SMTP 送信） | `probe` コマンドを実装。実アカウントでの確認待ち |
 | 2 | 認証（パスキー、OAuth 認可サーバー、ダミーツールで claude.ai から接続） | 実装済み。claude.ai からの接続確認待ち |
-| 3 | アカウント管理（招待、暗号化保存、Outlook 連携） | 暗号化の土台（`src/crypto.rs`）のみ |
+| 3 | アカウント管理（招待、暗号化保存、Outlook 連携） | 実装済み。実アカウントでの確認待ち |
 | 4 | 検索と読み取り（同期、tantivy、日本語検索、本文キャッシュ） | 未着手 |
 | 5 | 書き込み（下書き、送信、削除、承認画面） | 未着手 |
 | 6 | 公開前の確認 | 未着手 |
@@ -113,6 +113,32 @@ claude.ai の「設定 → コネクタ → カスタムコネクタを追加」
 
 - `/mcp` を Anthropic の送信元 IP に絞る設定
 - claude.ai からの実際の接続確認。claude.ai の CIMD の URL が許可リストの外だった場合は、ログの `rejected client_id` に出る URL のホストを `CIMD_ALLOWED_HOSTS` に足す
+
+## ステップ3: メールアカウントの管理
+
+利用者はアカウント画面でメールアカウントを追加・削除します。MCP には `list_accounts`（接続中のアカウントの一覧）を足しました。
+
+- Gmail と iCloud は、メールアドレスとアプリパスワードで追加します。保存する前に IMAP でログインできるか確かめ、通ったものだけ保存します。
+- Outlook.com は「Outlook.com を接続」から Microsoft の画面で許可します（認可コード + PKCE）。リフレッシュトークンを保存し、アクセストークンはメモリにだけ置きます。Microsoft が新しいリフレッシュトークンを返したら保存し直し、失効していたら画面と `list_accounts` に「再接続が必要」と出します。
+- 認証情報は利用者ごとのデータ鍵で暗号化します。AAD に利用者 ID とアカウント ID を入れるので、DB 上で暗号文を別の行へ移しても復号できません。
+- 同じサービス・同じアドレスをもう一度追加すると、認証情報を置き換えます。
+
+退会は管理者が CLI で行います。メールアカウントの認証情報、パスキー、接続中のクライアントも一緒に消えます。
+
+```bash
+docker compose exec mail-mcp fumibako delete-user --user <利用者ID> --confirm <利用者ID>
+```
+
+### Outlook.com 連携の準備（管理者が1回だけ）
+
+1. Microsoft Entra 管理センターの「アプリの登録」で新しいアプリを登録します。サポートするアカウントの種類は「個人用 Microsoft アカウントのみ」にします。
+2. リダイレクト URI にプラットフォーム「Web」で `https://<公開ドメイン>/accounts/outlook/callback` を登録します。
+3. 「証明書とシークレット」でクライアントシークレットを作り、`ms_client_secret` というファイルに保存します。
+4. `compose.yaml` の `MS_CLIENT_ID` にアプリケーション（クライアント）ID を入れ、`MS_CLIENT_SECRET_FILE` と secret の行を有効にします。
+
+IMAP と SMTP のスコープ（`IMAP.AccessAsUser.All`、`SMTP.Send`）は、利用者が接続するときに同意を求めるので、API のアクセス許可を事前に足す必要はありません。個人の Microsoft アカウントだけでアプリを登録できるかは、まだ確かめていません（未決事項のまま）。
+
+`MS_CLIENT_ID` を設定しなければ、Outlook.com のボタンは出ません。
 
 ## 暗号化の土台
 

@@ -36,8 +36,61 @@ fn caller(parts: &http::request::Parts) -> Result<&AccessContext, String> {
         .ok_or_else(|| "unauthenticated".to_owned())
 }
 
+/// `list_accounts` の結果。
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct AccountList {
+    pub accounts: Vec<AccountSummary>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct AccountSummary {
+    /// 他のツールでアカウントを指定するときのID。
+    pub id: String,
+    /// gmail、icloud、outlook のいずれか。
+    pub service: String,
+    pub email: String,
+    /// 再接続が必要などの状態。問題がなければ省く。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 #[tool_router]
 impl MailServer {
+    #[tool(
+        name = "list_accounts",
+        description = "List the mail accounts (Gmail, iCloud, Outlook.com) the user has connected to fumibako. Returns each account's id, service and email address.",
+        annotations(
+            title = "List mail accounts",
+            read_only_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn list_accounts(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<rmcp::Json<AccountList>, String> {
+        let ctx = caller(&parts)?;
+        let accounts = self
+            .state
+            .store
+            .list_mail_accounts(&ctx.user_id)
+            .map_err(|e| {
+                tracing::error!(error = %e, "listing accounts");
+                "internal error".to_owned()
+            })?;
+        Ok(rmcp::Json(AccountList {
+            accounts: accounts
+                .into_iter()
+                .map(|a| AccountSummary {
+                    id: a.id,
+                    service: a.provider,
+                    email: a.email,
+                    problem: a.last_error,
+                })
+                .collect(),
+        }))
+    }
+
     #[tool(
         name = "whoami",
         description = "Show which fumibako user this connection is signed in as. Use it to check that the connector works.",
@@ -57,8 +110,14 @@ impl MailServer {
                 "internal error".to_owned()
             })?
             .ok_or_else(|| "user not found".to_owned())?;
+        let n = self
+            .state
+            .store
+            .list_mail_accounts(&ctx.user_id)
+            .map(|a| a.len())
+            .unwrap_or(0);
         Ok(format!(
-            "Signed in to fumibako as {}. No mail accounts are connected yet.",
+            "Signed in to fumibako as {}. {n} mail account(s) connected.",
             user.display_name
         ))
     }

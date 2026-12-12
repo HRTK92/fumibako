@@ -17,12 +17,14 @@ use tokio_util::sync::CancellationToken;
 use webauthn_rs::prelude::{DiscoverableAuthentication, PasskeyRegistration, Uuid};
 use webauthn_rs::{Webauthn, WebauthnBuilder};
 
+use crate::accounts::{AccessTokenCache, AccountVerifier, Accounts, ImapVerifier};
 use crate::cimd::MetadataSource;
 use crate::config::{Config, ServeArgs};
 use crate::crypto::MasterKey;
 use crate::ephemeral::{RateLimiter, TtlMap};
+use crate::outlook::OutlookOAuth;
 use crate::store::Store;
-use crate::{mcp, oauth, web};
+use crate::{accounts_web, mcp, oauth, web};
 
 pub const ACCESS_TTL: i64 = 30 * 60;
 pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
@@ -53,6 +55,13 @@ pub enum Ceremony {
     },
 }
 
+/// Outlook 連携の途中状態（Microsoft の認可画面から戻るのを待っている）。
+#[derive(Clone)]
+pub struct OutlookPending {
+    pub user_id: String,
+    pub verifier: String,
+}
+
 pub struct AppState {
     pub config: Config,
     pub store: Store,
@@ -62,6 +71,11 @@ pub struct AppState {
     pub pending: TtlMap<PendingAuthorization>,
     pub ceremonies: TtlMap<Ceremony>,
     pub limiter: RateLimiter,
+    /// Outlook 連携の設定。管理者がアプリを登録していなければ None。
+    pub outlook: Option<OutlookOAuth>,
+    pub outlook_pending: TtlMap<OutlookPending>,
+    pub access_tokens: AccessTokenCache,
+    pub verifier: Box<dyn AccountVerifier>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -87,7 +101,20 @@ impl AppState {
             pending: TtlMap::new(Duration::from_secs(600)),
             ceremonies: TtlMap::new(Duration::from_secs(300)),
             limiter: RateLimiter::new(Duration::from_secs(60)),
+            outlook: None,
+            outlook_pending: TtlMap::new(Duration::from_secs(600)),
+            access_tokens: AccessTokenCache::default(),
+            verifier: Box::new(ImapVerifier),
         })
+    }
+
+    pub fn accounts(&self) -> Accounts<'_> {
+        Accounts {
+            store: &self.store,
+            master: &self.master,
+            outlook: self.outlook.as_ref(),
+            tokens: &self.access_tokens,
+        }
     }
 }
 
@@ -116,6 +143,7 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .merge(oauth::routes())
         .merge(web::routes())
+        .merge(accounts_web::routes())
         .with_state(state.clone())
         .merge(mcp_routes)
         .layer(middleware::from_fn_with_state(
@@ -208,7 +236,26 @@ pub async fn serve(args: ServeArgs) -> Result<()> {
     let store = Store::open(&args.data_dir.join("fumibako.db"))?;
     let master = crate::crypto::keyfile::load(&args.master_key_file)?;
     let cimd = Box::new(crate::cimd::HttpMetadataSource::new()?);
-    let state = Arc::new(AppState::new(config.clone(), store, master, cimd)?);
+    let mut state = AppState::new(config.clone(), store, master, cimd)?;
+    if let Some(client_id) = args.ms_client_id.clone().filter(|c| !c.trim().is_empty()) {
+        let secret = match &args.ms_client_secret_file {
+            Some(path) => Some(secrecy::SecretString::from(
+                std::fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?
+                    .trim()
+                    .to_owned(),
+            )),
+            None => None,
+        };
+        state.outlook = Some(OutlookOAuth::new(
+            client_id,
+            secret,
+            &args.ms_tenant,
+            &config.issuer,
+        )?);
+        tracing::info!("Outlook.com integration enabled");
+    }
+    let state = Arc::new(state);
 
     {
         let state = state.clone();

@@ -9,12 +9,18 @@ services:
       # 動作を確かめてから true にする（既定は Let's Encrypt のステージング）
       ACME_PRODUCTION: "false"
       MASTER_KEY_FILE: /run/secrets/master_key
+      # Outlook.com 連携（Microsoft Entra で登録したアプリ）。使わないなら消す
+      # MS_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+      # MS_CLIENT_SECRET_FILE: /run/secrets/ms_client_secret
     user: "65532:65532"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     volumes: [/srv/mail-mcp:/data]
     secrets: [master_key]
+    # secrets: [master_key, ms_client_secret]
 secrets:
   master_key:
     file: ./master_key
+  # ms_client_secret:
+  #   file: ./ms_client_secret

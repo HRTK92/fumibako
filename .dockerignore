@@ -2,3 +2,4 @@ target
 .git
 master_key
 *.db*
+ms_client_secret
