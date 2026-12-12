@@ -147,7 +147,13 @@ Run locally without TLS (only when the public URL is localhost):
 PUBLIC_URL=http://localhost:8080 DATA_DIR=./data MASTER_KEY_FILE=./master_key LISTEN=127.0.0.1:8080 cargo run -- serve --no-tls
 ```
 
-The first build downloads the IPADIC dictionary for lindera and embeds it in the binary. CI runs fmt, clippy, tests and `cargo deny`.
+The browser script is TypeScript in `web/src/`. After editing it, rebuild `static/webauthn.js` (committed, so the Rust build doesn't need Node):
+
+```bash
+cd web && npm ci && npm run build
+```
+
+The first build downloads the IPADIC dictionary for lindera and embeds it in the binary. CI runs fmt, clippy, tests, `cargo deny`, and checks that `static/webauthn.js` matches its TypeScript source.
 
 | Directory | Contents |
 | --- | --- |
@@ -159,4 +165,5 @@ The first build downloads the IPADIC dictionary for lindera and embeds it in the
 | `src/server/` | App state, router, startup |
 | `src/store/` | SQLite storage |
 | `src/web/` | Login, passkeys, account pages |
+| `web/` | TypeScript source of the browser script |
 | `tests/` | Integration tests (`tests/common/` holds the shared setup) |

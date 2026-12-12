@@ -23,6 +23,24 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      # static/webauthn.js is committed so the Rust build doesn't need Node; it must match the source.
+      - run: npm run build
+      - run: git diff --exit-code -- ../static/webauthn.js
+
   audit:
     runs-on: ubuntu-latest
     steps:

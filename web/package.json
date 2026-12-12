@@ -1,0 +1,12 @@
+{
+  "name": "fumibako-web",
+  "private": true,
+  "description": "Browser script for passkey login and registration, compiled to ../static/webauthn.js",
+  "scripts": {
+    "build": "tsc -p .",
+    "check": "tsc -p . --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

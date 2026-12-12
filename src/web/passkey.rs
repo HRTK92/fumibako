@@ -1,4 +1,4 @@
-//! Passkey registration and login, called as JSON from the browser's static/webauthn.js.
+//! Passkey registration and login, called as JSON from the browser's static/webauthn.js (built from web/src/webauthn.ts).
 //!
 //! Registration requires a discoverable passkey (stored on the device) so that login works
 //! without a user name.
