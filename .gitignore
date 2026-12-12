@@ -1,0 +1,5 @@
+/target
+/master_key
+*.db
+*.db-wal
+*.db-shm
