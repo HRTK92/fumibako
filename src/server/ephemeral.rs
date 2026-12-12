@@ -1,4 +1,4 @@
-//! メモリ上だけに置く短命の状態（パスキーの儀式、認可リクエスト）とレート制限。
+//! Short-lived in-memory state (passkey ceremonies, authorization requests) and rate limiting.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 10_000;
 
-/// 期限付きのキーと値。値は1回だけ取り出せる（`take`）。
+/// Keys and values with an expiry. A value can be taken only once (`take`).
 pub struct TtlMap<T> {
     ttl: Duration,
     inner: Mutex<HashMap<String, (Instant, T)>>,
@@ -21,13 +21,13 @@ impl<T: Clone> TtlMap<T> {
         }
     }
 
-    /// 値を入れて、推測できないキーを返す。
+    /// Stores a value and returns an unguessable key.
     pub fn insert(&self, value: T) -> String {
         let key = crate::auth::token::generate();
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (at, _)| at.elapsed() < self.ttl);
         if map.len() >= MAX_ENTRIES {
-            // あふれたら古いものから捨てる（大量の儀式開始によるメモリ消費を防ぐ）。
+            // When full, drop the oldest entries (so mass ceremony starts can't exhaust memory).
             if let Some(oldest) = map
                 .iter()
                 .min_by_key(|(_, (at, _))| *at)
@@ -57,7 +57,7 @@ impl<T: Clone> TtlMap<T> {
 
 type Buckets = HashMap<(IpAddr, &'static str), (Instant, u32)>;
 
-/// IPアドレスと用途ごとの固定窓のレート制限。
+/// Fixed-window rate limiting per IP address and purpose.
 pub struct RateLimiter {
     window: Duration,
     inner: Mutex<Buckets>,
@@ -71,9 +71,9 @@ impl RateLimiter {
         }
     }
 
-    /// 窓の中で `limit` 回まで許す。超えたら false。
+    /// Allows up to `limit` hits per window. Returns false beyond that.
     pub fn check(&self, ip: IpAddr, bucket: &'static str, limit: u32) -> bool {
-        // IPv6は/64単位で数える（1台で多数のアドレスを持てるため）。
+        // Count IPv6 per /64, since one machine can hold many addresses.
         let ip = match ip {
             IpAddr::V6(v6) => {
                 let mut s = v6.segments();

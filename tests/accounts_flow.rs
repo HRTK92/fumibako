@@ -1,5 +1,5 @@
-//! メールアカウントの追加・一覧・削除と、Outlook.com の連携を確かめる。
-//! IMAP の確認は偽物に差し替え、Microsoft のトークンエンドポイントは手元の偽サーバーで代わりにする。
+//! Adding, listing and deleting mail accounts, and connecting Outlook.com.
+//! The IMAP check is faked and Microsoft's token endpoint is replaced by a local fake server.
 
 mod common;
 
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 const GOOD_PASSWORD: &str = "abcd efgh ijkl mnop";
 
-/// 決まったアプリパスワードと、決まったアクセストークンだけを通す。
+/// Accepts only a fixed app password and access tokens starting with "at-".
 struct FakeVerifier;
 
 impl AccountVerifier for FakeVerifier {
@@ -42,7 +42,7 @@ impl AccountVerifier for FakeVerifier {
     }
 }
 
-/// Microsoft のトークンエンドポイントの偽物。受け取ったフォームを記録する。
+/// A fake Microsoft token endpoint. Records the forms it receives.
 #[derive(Clone, Default)]
 struct FakeMicrosoft {
     seen: Arc<Mutex<Vec<HashMap<String, String>>>>,
@@ -135,7 +135,7 @@ impl Harness {
         (r.status, r.headers.clone(), r.text())
     }
 
-    /// OAuth を経ずにアクセストークンを作り、MCP の list_accounts を呼ぶ。
+    /// Issues an access token without going through OAuth and calls the MCP list_accounts.
     async fn list_accounts(&self, user_id: &str) -> Value {
         let token = self.t.access_token(user_id);
         self.t.call_tool(&token, "list_accounts", json!({})).await["structuredContent"].clone()
@@ -150,7 +150,7 @@ async fn add_list_and_delete_app_password_account() {
     let ca = h.user(alice, "Alice");
     let cb = h.user(bob, "Bob");
 
-    // 誤ったパスワードは保存しない
+    // A wrong password is not saved
     let (status, _, body) = h
         .post(
             "/accounts/add",
@@ -166,7 +166,7 @@ async fn add_list_and_delete_app_password_account() {
     assert!(body.contains("ログインできませんでした"));
     assert!(h.state.store.list_mail_accounts(alice).unwrap().is_empty());
 
-    // Outlook はアプリパスワードでは追加できない
+    // Outlook can't be added with an app password
     let (status, _, _) = h
         .post(
             "/accounts/add",
@@ -204,13 +204,13 @@ async fn add_list_and_delete_app_password_account() {
         "secrets must not leak"
     );
 
-    // 他の利用者からは見えず、消せない
+    // Invisible to other users, and they can't delete it
     assert_eq!(h.list_accounts(bob).await["accounts"], json!([]));
     let (status, _, _) = h.post("/accounts/delete", &[("id", &id)], &cb).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(h.state.store.list_mail_accounts(alice).unwrap().len(), 1);
 
-    // アカウント画面に出る
+    // Shown on the account page
     let (_, _, page) = h.get("/", &ca).await;
     assert!(page.contains("alice@gmail.com") && page.contains("Gmail"));
     assert!(
@@ -240,7 +240,7 @@ async fn outlook_oauth_connects_and_refreshes() {
     assert_eq!(q["code_challenge_method"], "S256");
     let st = q["state"].clone();
 
-    // 別の利用者のセッションでは完了できない
+    // Can't be completed from another user's session
     let other = h.user("44444444-4444-4444-8444-444444444444", "Mallory");
     let (status, _, _) = h
         .get(
@@ -249,7 +249,7 @@ async fn outlook_oauth_connects_and_refreshes() {
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    // state は1回限りなので、やり直す
+    // state is single-use, so start over
     let (_, headers, _) = h.post("/accounts/outlook/start", &[], &cookie).await;
     let location = url::Url::parse(headers[header::LOCATION].to_str().unwrap()).unwrap();
     let q: HashMap<_, _> = location.query_pairs().into_owned().collect();
@@ -264,7 +264,7 @@ async fn outlook_oauth_connects_and_refreshes() {
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
     assert_eq!(headers[header::LOCATION], "/");
 
-    // PKCE の verifier が Microsoft へ渡っている
+    // The PKCE verifier reached Microsoft
     {
         let seen = fake.seen.lock().unwrap();
         let exchange = seen
@@ -287,17 +287,17 @@ async fn outlook_oauth_connects_and_refreshes() {
     assert_eq!(accounts[0].email, "someone@outlook.com");
     let id = accounts[0].id.clone();
 
-    // 直後はキャッシュしたアクセストークンを使う
+    // Right after connecting, the cached access token is used
     let (_, creds) = h.state.accounts().credentials(user, &id).await.unwrap();
     assert!(matches!(&creds.secret, Secret::AccessToken(t) if t.expose_secret() == "at-1"));
 
-    // キャッシュが切れたらリフレッシュし、新しいリフレッシュトークンを保存し直す
+    // Once the cache expires, refresh and store the new refresh token
     h.state.access_tokens.remove(&id);
     let (_, creds) = h.state.accounts().credentials(user, &id).await.unwrap();
     assert!(matches!(&creds.secret, Secret::AccessToken(t) if t.expose_secret() == "at-2"));
     assert_eq!(creds.username, "someone@outlook.com");
 
-    // 保存し直した rt-2 は偽サーバーでは失効扱い → 再接続が必要と記録される
+    // The fake server treats the stored rt-2 as revoked → recorded as needing to reconnect
     h.state.access_tokens.remove(&id);
     let err = h.state.accounts().credentials(user, &id).await.unwrap_err();
     assert!(err.to_string().contains("再接続"), "{err}");

@@ -1,8 +1,8 @@
-//! Outlook.com の OAuth2（認可コード + PKCE）。
+//! OAuth2 for Outlook.com (authorization code + PKCE).
 //!
-//! 管理者が Microsoft Entra でアプリを1つ登録し、そのクライアントIDを渡す。
-//! 個人用 Microsoft アカウントなので、テナントは既定で `consumers`。
-//! 得たリフレッシュトークンを暗号化して保存し、IMAP/SMTP には XOAUTH2 でアクセストークンを渡す。
+//! The administrator registers one app in Microsoft Entra and passes its client ID.
+//! These are personal Microsoft accounts, so the tenant defaults to `consumers`.
+//! The refresh token is stored encrypted; IMAP/SMTP get the access token through XOAUTH2.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-/// IMAPとSMTPに必要なスコープ。Outlook のリソース（outlook.office.com）と Graph は混ぜられない。
+/// Scopes needed for IMAP and SMTP. The Outlook resource (outlook.office.com) can't be mixed with Graph.
 pub const SCOPES: &str = "openid email offline_access \
     https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
 
@@ -37,7 +37,7 @@ impl std::fmt::Debug for OutlookOAuth {
     }
 }
 
-/// トークンエンドポイントの応答。
+/// Token endpoint response.
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
@@ -56,10 +56,10 @@ struct TokenError {
     error_description: Option<String>,
 }
 
-/// 新しく得たトークン。
+/// Newly obtained tokens.
 pub struct Tokens {
     pub access_token: SecretString,
-    /// Microsoft はリフレッシュのたびに新しい値を返すことがある。返らなければ None。
+    /// Microsoft may return a new value on each refresh. None if it didn't.
     pub refresh_token: Option<SecretString>,
     pub expires_in: Duration,
     pub email: Option<String>,
@@ -67,7 +67,7 @@ pub struct Tokens {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RefreshError {
-    /// リフレッシュトークンが失効した（パスワード変更、許可の取り消し、長期間の未使用など）。
+    /// The refresh token is no longer valid (password change, revoked consent, long inactivity, ...).
     #[error("Outlook の再接続が必要です")]
     ReauthRequired,
     #[error(transparent)]
@@ -91,7 +91,7 @@ impl OutlookOAuth {
         )
     }
 
-    /// エンドポイントを指定して作る（テストでは手元の偽サーバーを使う）。
+    /// Builds with explicit endpoints (tests use a local fake server).
     pub fn with_endpoints(
         client_id: String,
         client_secret: Option<SecretString>,
@@ -120,7 +120,7 @@ impl OutlookOAuth {
         })
     }
 
-    /// 認可画面のURL。`state` は推測できない値、`verifier` は PKCE の code_verifier。
+    /// The authorization page URL. `state` is unguessable; `verifier` is the PKCE code_verifier.
     pub fn authorize_redirect(&self, state: &str, verifier: &str, login_hint: Option<&str>) -> Url {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let mut url = self.authorize_url.clone();
@@ -187,7 +187,7 @@ impl OutlookOAuth {
     }
 
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<Result<Tokens, TokenError>> {
-        // 本文には秘密の値が入るので、送ったあとゼロ化する。
+        // The body holds secrets, so zeroize it after sending.
         let body = zeroize::Zeroizing::new(
             url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(form)
@@ -224,11 +224,11 @@ impl OutlookOAuth {
     }
 }
 
-/// IDトークンからメールアドレスを取り出す。
+/// Extracts the email address from the ID token.
 ///
-/// トークンエンドポイントからTLSで直接受け取ったIDトークンなので、署名は検証しない
-/// （OpenID Connect Core 3.1.3.7）。アドレスは表示とIMAPのユーザー名に使うだけで、
-/// 実際に使えるかはこの後のIMAPログインで確かめる。
+/// The ID token came straight from the token endpoint over TLS, so its signature is not checked
+/// (OpenID Connect Core 3.1.3.7). The address is only used for display and as the IMAP user name,
+/// and the IMAP login that follows checks that it actually works.
 pub fn email_from_id_token(id_token: &str) -> Option<String> {
     let payload = id_token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;

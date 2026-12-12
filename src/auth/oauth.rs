@@ -1,9 +1,9 @@
-//! OAuth 2.1 の認可サーバーと、保護リソース（/mcp）の入口。
+//! The OAuth 2.1 authorization server and the entry point of the protected resource (/mcp).
 //!
-//! - 未認証の /mcp には 401 と保護リソースメタデータ（RFC 9728）の場所を返す
-//! - クライアント登録は CIMD のみ。DCR（/register）は実装しない
-//! - PKCE（S256）必須、resource（RFC 8707）を検証、認可応答に iss（RFC 9207）を付ける
-//! - アクセストークンは短命の不透明値、リフレッシュトークンは使うたびに交換する
+//! - unauthenticated /mcp requests get 401 with the protected resource metadata location (RFC 9728)
+//! - clients register only through CIMD; DCR (/register) is not implemented
+//! - PKCE (S256) is required, resource (RFC 8707) is checked, and authorization responses carry iss (RFC 9207)
+//! - access tokens are short-lived opaque values; refresh tokens rotate on every use
 
 use axum::extract::{Form, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -21,7 +21,7 @@ use crate::server::{ACCESS_TTL, CODE_TTL, ClientIp, PendingAuthorization, REFRES
 use crate::store::{IssuedTokens, RedeemError};
 use crate::web;
 
-/// 唯一のスコープ。読み書きの区別はツールごとの承認で行う。
+/// The only scope. Reads and writes are told apart by per-tool approval.
 pub const SCOPE: &str = "mail";
 
 pub fn routes() -> Router<Shared> {
@@ -79,9 +79,9 @@ async fn authorization_server_metadata(State(state): State<Shared>) -> Response 
     .into_response()
 }
 
-// ---- /mcp の入口 ----
+// ---- /mcp entry point ----
 
-/// Bearerトークンを検証し、持ち主を拡張に入れる。ユーザーIDはここからだけ決まる。
+/// Verifies the bearer token and puts its owner into the request extensions. This is the only source of the user ID.
 pub async fn require_bearer(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
     let token = req
         .headers()
@@ -125,7 +125,7 @@ fn unauthorized(state: &Shared, error: Option<&str>) -> Response {
     resp
 }
 
-// ---- 認可エンドポイント ----
+// ---- Authorization endpoint ----
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeParams {
@@ -139,7 +139,7 @@ pub struct AuthorizeParams {
     resource: Option<String>,
 }
 
-/// クライアントへ戻すリダイレクト（成功・失敗とも state と iss を付ける）。
+/// Redirect back to the client (state and iss are added on success and on error).
 fn redirect_to_client(
     state: &Shared,
     redirect_uri: &str,
@@ -174,7 +174,7 @@ async fn authorize(
         );
     }
 
-    // ここまではクライアントを信用できないので、エラーでもリダイレクトしない。
+    // The client isn't trusted yet, so errors up to here are not redirected.
     let Some(client_id) = p.client_id.as_deref() else {
         return web::error_page(StatusCode::BAD_REQUEST, "client_id がありません。");
     };
@@ -212,7 +212,7 @@ async fn authorize(
         );
     }
 
-    // ここからのエラーはクライアントへ返す。
+    // From here on, errors go back to the client.
     let st = p.state.as_deref();
     let err = |code: &str, desc: &str| {
         redirect_to_client(
@@ -349,7 +349,7 @@ async fn decision(
     }
 }
 
-// ---- トークンエンドポイント ----
+// ---- Token endpoint ----
 
 #[derive(Debug, Deserialize)]
 pub struct TokenRequest {

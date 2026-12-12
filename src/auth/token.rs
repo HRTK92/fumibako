@@ -1,22 +1,22 @@
-//! 不透明トークンの生成とハッシュ化。DBにはハッシュだけを置く。
+//! Opaque token generation and hashing. Only hashes are stored in the database.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
-/// 256ビットの乱数をbase64urlにした文字列。
+/// 256 random bits, base64url-encoded.
 pub fn generate() -> String {
     let mut bytes = [0u8; 32];
     getrandom(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// DBの検索キーにするSHA-256。トークンは十分な乱数なので、ソルトや遅いハッシュは不要。
+/// SHA-256 used as the database lookup key. Tokens are high-entropy, so no salt or slow hash is needed.
 pub fn hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-/// PKCE S256: BASE64URL(SHA256(code_verifier)) と code_challenge を定数時間で比べる。
+/// PKCE S256: compares BASE64URL(SHA256(code_verifier)) with code_challenge in constant time.
 pub fn pkce_s256_matches(verifier: &str, challenge: &str) -> bool {
     if !is_valid_pkce_verifier(verifier) {
         return false;
@@ -25,14 +25,14 @@ pub fn pkce_s256_matches(verifier: &str, challenge: &str) -> bool {
     constant_time_eq(computed.as_bytes(), challenge.as_bytes())
 }
 
-/// RFC 7636 4.1: 43〜128文字の unreserved 文字。
+/// RFC 7636 4.1: 43 to 128 unreserved characters.
 pub fn is_valid_pkce_verifier(v: &str) -> bool {
     (43..=128).contains(&v.len())
         && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
 }
 
-/// S256のチャレンジは32バイトのbase64url（43文字）。
+/// An S256 challenge is 32 bytes in base64url (43 characters).
 pub fn is_valid_pkce_challenge(c: &str) -> bool {
     c.len() == 43
         && c.bytes()
@@ -51,7 +51,7 @@ fn getrandom(buf: &mut [u8]) {
     rand::rng().fill_bytes(buf);
 }
 
-/// 現在のUNIX時刻（秒）。
+/// Current UNIX time in seconds.
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

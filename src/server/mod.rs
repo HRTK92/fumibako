@@ -1,4 +1,4 @@
-//! HTTPサーバーの組み立て。TLSはこのプロセスで終端する（ACMEのTLS-ALPN-01、80番は使わない）。
+//! Assembling the HTTP server. TLS ends in this process (ACME TLS-ALPN-01; port 80 is not used).
 
 pub mod ephemeral;
 
@@ -35,7 +35,7 @@ pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
 pub const SESSION_TTL: i64 = 12 * 3600;
 pub const CODE_TTL: i64 = 60;
 
-/// 認可画面の途中状態（同意を待っている認可リクエスト）。
+/// An authorization request waiting for consent.
 #[derive(Debug, Clone)]
 pub struct PendingAuthorization {
     pub client_id: String,
@@ -59,7 +59,7 @@ pub enum Ceremony {
     },
 }
 
-/// Outlook 連携の途中状態（Microsoft の認可画面から戻るのを待っている）。
+/// An Outlook connection waiting for the user to come back from Microsoft's authorization page.
 #[derive(Clone)]
 pub struct OutlookPending {
     pub user_id: String,
@@ -75,7 +75,7 @@ pub struct AppState {
     pub pending: TtlMap<PendingAuthorization>,
     pub ceremonies: TtlMap<Ceremony>,
     pub limiter: RateLimiter,
-    /// Outlook 連携の設定。管理者がアプリを登録していなければ None。
+    /// Outlook settings. None if the administrator hasn't registered an app.
     pub outlook: Option<OutlookOAuth>,
     pub outlook_pending: TtlMap<OutlookPending>,
     pub access_tokens: AccessTokenCache,
@@ -159,8 +159,8 @@ pub fn router(state: Shared) -> Router {
         .layer(middleware::from_fn_with_state(state, security_headers))
 }
 
-/// ブラウザからのPOSTは自分のオリジンからのものだけ受け付ける（CSRF対策）。
-/// /token と /mcp はブラウザ以外のクライアントが呼ぶので対象外。
+/// Browser POSTs are accepted only from our own origin (CSRF protection).
+/// /token and /mcp are called by non-browser clients, so they are exempt.
 async fn browser_post_origin_check(
     State(state): State<Shared>,
     req: Request,
@@ -194,8 +194,8 @@ async fn security_headers(State(state): State<Shared>, req: Request, next: Next)
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    // no-referrer だとフォームのPOSTで Origin: null になり、CSRF対策の確認が通らない。
-    // same-origin なら他サイトへは何も送らない（認可コード入りのURLも漏れない）。
+    // With no-referrer, form POSTs send Origin: null and fail the CSRF check.
+    // same-origin sends nothing to other sites (URLs carrying authorization codes don't leak).
     h.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("same-origin"),
@@ -210,8 +210,8 @@ async fn security_headers(State(state): State<Shared>, req: Request, next: Next)
     resp
 }
 
-/// 接続元IP。ConnectInfo がない（テストなど）ときは未指定アドレスとして扱う。
-/// 前段にプロキシを置かない構成なので、X-Forwarded-For は見ない。
+/// The client IP. Without ConnectInfo (e.g. in tests) it is the unspecified address.
+/// No proxy sits in front, so X-Forwarded-For is ignored.
 pub struct ClientIp(pub std::net::IpAddr);
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientIp {

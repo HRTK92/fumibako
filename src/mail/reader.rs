@@ -1,7 +1,7 @@
-//! メールボックスを読む。一覧（最新・未読）と1通の本文。
+//! Reading mailboxes: listing (latest or unread) and reading one message.
 //!
-//! どれも EXAMINE（読み取り専用）と BODY.PEEK で読むので、既読フラグは変わらない。
-//! テストでは `MailReader` を偽物に差し替える。
+//! Everything uses EXAMINE (read-only) and BODY.PEEK, so \Seen flags never change.
+//! Tests swap `MailReader` for a fake.
 
 use std::time::Duration;
 
@@ -15,12 +15,12 @@ use super::Credentials;
 use super::imap::{self, ImapSession};
 use super::provider::Provider;
 
-/// 1回の操作（接続から取得まで）にかける時間の上限。
+/// Time limit for one operation (from connecting to fetching).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// これより大きいメールは本文を取りに行かない。
+/// Bodies of messages larger than this are not fetched.
 pub const MAX_MESSAGE_BYTES: u32 = 25 * 1024 * 1024;
 
-/// 一覧の条件。
+/// What to list.
 #[derive(Debug, Clone)]
 pub struct ListQuery {
     pub folder: String,
@@ -28,33 +28,33 @@ pub struct ListQuery {
     pub limit: u32,
 }
 
-/// 一覧の1件。本文は含まない。
+/// One list entry. No body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageSummary {
     pub uid: u32,
     pub subject: Option<String>,
     pub from: Option<String>,
-    /// 受信日時（INTERNALDATE）。なければ Date ヘッダー。RFC 3339。
+    /// When the message arrived (INTERNALDATE), else the Date header. RFC 3339.
     pub date: Option<String>,
-    /// 並べ替え用の UNIX 時刻。日時が分からなければ 0。
+    /// UNIX time for sorting. 0 when the date is unknown.
     pub timestamp: i64,
     pub unread: bool,
     pub flagged: bool,
 }
 
-/// フォルダ1つ分の一覧。
+/// The listing of one folder.
 #[derive(Debug, Clone, Default)]
 pub struct Listing {
     pub uid_validity: u32,
-    /// フォルダ内の総数。
+    /// Number of messages in the folder.
     pub total: u32,
-    /// 未読の数。
+    /// Number of unread messages.
     pub unread: u32,
-    /// 新しい順。
+    /// Newest first.
     pub messages: Vec<MessageSummary>,
 }
 
-/// 1通の中身。
+/// One message's contents.
 #[derive(Debug, Clone, Default)]
 pub struct FullMessage {
     pub subject: Option<String>,
@@ -63,7 +63,7 @@ pub struct FullMessage {
     pub cc: Vec<String>,
     pub date: Option<String>,
     pub message_id: Option<String>,
-    /// テキスト本文。HTMLしかなければテキストに変換したもの。
+    /// Text body. HTML-only messages are converted to text.
     pub text: String,
     pub attachments: Vec<AttachmentInfo>,
     pub unread: bool,
@@ -84,8 +84,8 @@ pub trait MailReader: Send + Sync {
         query: &'a ListQuery,
     ) -> BoxFuture<'a, Result<Listing>>;
 
-    /// UIDVALIDITY が変わっていたら（UIDが別のメールを指しうるので）エラー。
-    /// メールが消えていれば `None`。
+    /// Errors if UIDVALIDITY changed (the UID could now point at another message).
+    /// `None` if the message is gone.
     fn fetch<'a>(
         &'a self,
         provider: Provider,
@@ -96,7 +96,7 @@ pub trait MailReader: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<FullMessage>>>;
 }
 
-/// IMAP で読む本物。
+/// The real implementation, over IMAP.
 pub struct ImapReader;
 
 impl MailReader for ImapReader {
@@ -136,7 +136,7 @@ async fn open(provider: Provider, creds: &Credentials) -> Result<ImapSession> {
     imap::connect(ep.imap_host, ep.imap_port, creds).await
 }
 
-/// 接続から取得まで全体に時間制限をかける。
+/// Puts one time limit on the whole operation, from connecting to fetching.
 async fn within_timeout<T>(
     provider: Provider,
     work: impl std::future::Future<Output = Result<T>>,
@@ -179,7 +179,7 @@ async fn list_folder(session: &mut ImapSession, query: &ListQuery) -> Result<Lis
             .await
             .context("IMAP UID FETCH")?
     } else {
-        // 番号の大きい側が新しい。番号は EXAMINE 中は変わらない。
+        // Higher sequence numbers are newer. They don't change while the folder is EXAMINEd.
         let start = state.exists.saturating_sub(query.limit - 1).max(1);
         session
             .fetch(format!("{start}:{}", state.exists), ITEMS)
@@ -226,7 +226,7 @@ async fn fetch_message(
         .try_collect()
         .await
         .context("IMAP UID FETCH")?;
-    // UID FETCH は存在しないUIDに何も返さない。別のUIDが混ざることもあるので照合する。
+    // UID FETCH returns nothing for a missing UID, and may include other UIDs, so match it.
     let Some(meta) = sizes.iter().find(|f| f.uid == Some(uid)) else {
         return Ok(None);
     };
@@ -267,7 +267,7 @@ fn flags(f: &Fetch) -> (bool, bool) {
     (!seen, flagged)
 }
 
-/// 大きいUIDほど新しい。新しい順に `limit` 件。
+/// Higher UIDs are newer. The newest `limit` UIDs, newest first.
 fn newest_uids(mut uids: Vec<u32>, limit: u32) -> Vec<u32> {
     uids.sort_unstable_by(|a, b| b.cmp(a));
     uids.truncate(limit as usize);
@@ -281,12 +281,12 @@ fn uid_set(uids: &[u32]) -> String {
         .join(",")
 }
 
-/// 日時で新しい順。同時刻ならUIDの大きい順。
+/// Newest first by date; ties go to the higher UID.
 pub fn sort_newest_first(messages: &mut [MessageSummary]) {
     messages.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then(b.uid.cmp(&a.uid)));
 }
 
-/// ヘッダーから一覧の1件を作る。RFC 2047 や ISO-2022-JP は mail-parser が戻す。
+/// Builds a list entry from headers. mail-parser decodes RFC 2047 and ISO-2022-JP.
 pub(crate) fn summarize(
     uid: u32,
     raw_header: &[u8],
@@ -366,7 +366,7 @@ pub(crate) fn format_addr(addr: &Addr) -> String {
     }
 }
 
-/// 文字数で切る（文字の途中では切らない）。切ったら true。
+/// Truncates to a number of characters (never mid-character). Returns true if it cut anything.
 pub fn truncate_chars(text: &mut String, max_chars: usize) -> bool {
     match text.char_indices().nth(max_chars) {
         Some((at, _)) => {

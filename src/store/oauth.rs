@@ -1,4 +1,4 @@
-//! Claude（MCPクライアント）への許可、認可コード、アクセストークン、リフレッシュトークン。
+//! Grants to Claude (the MCP client), authorization codes, access tokens and refresh tokens.
 
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -25,7 +25,7 @@ pub struct AuthCode {
     pub scope: String,
 }
 
-/// アクセストークンから決まる呼び出し元。ユーザーIDはここからだけ決める。
+/// The caller as determined by the access token. The only source of the user ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessContext {
     pub user_id: String,
@@ -44,7 +44,7 @@ pub struct IssuedTokens {
 pub enum RedeemError {
     #[error("invalid or expired")]
     Invalid,
-    /// 使用済みの値がもう一度出された。盗用とみなし、その許可を失効させた。
+    /// An already-used value was presented again. Treated as theft; the grant was revoked.
     #[error("reused; grant revoked")]
     Reused,
 }
@@ -66,7 +66,7 @@ impl Store {
         Ok(id)
     }
 
-    /// 接続中のクライアント（失効していない許可）。
+    /// Connected clients (grants that are not revoked).
     pub fn list_grants(&self, user_id: &str) -> Result<Vec<GrantInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -87,7 +87,7 @@ impl Store {
         Ok(rows)
     }
 
-    /// 利用者自身の許可を失効させる。他人の許可IDを渡されても何もしない。
+    /// Revokes the user's own grant. Does nothing for someone else's grant ID.
     pub fn revoke_grant(&self, user_id: &str, grant_id: &str) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -128,7 +128,7 @@ impl Store {
         Ok(code)
     }
 
-    /// 認可コードを1回だけ使う。2回目は許可ごと失効させる（RFC 6749 4.1.2）。
+    /// Uses an authorization code once. A second use revokes the grant (RFC 6749 4.1.2).
     pub fn redeem_auth_code(&self, code: &str) -> Result<Result<AuthCode, RedeemError>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -187,7 +187,7 @@ impl Store {
         Ok(tokens)
     }
 
-    /// リフレッシュトークンを交換する。使用済みのものが来たら、その系列（許可）ごと失効させる。
+    /// Rotates a refresh token. A used one revokes its whole family (the grant).
     pub fn rotate_refresh(
         &self,
         refresh: &str,
@@ -236,7 +236,7 @@ impl Store {
         Ok(Ok((tokens, grant_id)))
     }
 
-    /// アクセストークンを検証し、持ち主を返す。
+    /// Verifies an access token and returns its owner.
     pub fn authenticate(&self, access: &str) -> Result<Option<AccessContext>> {
         let conn = self.conn();
         let ctx = conn

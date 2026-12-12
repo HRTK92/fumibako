@@ -1,23 +1,23 @@
-//! 接続先プロバイダの既定値（IMAP/SMTPのホストとポート、認証方式）。
+//! Provider defaults (IMAP/SMTP hosts and ports, authentication method).
 
 use std::fmt;
 use std::str::FromStr;
 
-/// SMTPの暗号化方式。
+/// SMTP encryption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmtpSecurity {
-    /// 接続直後からTLS（465番）。
+    /// TLS from the start (port 465).
     ImplicitTls,
-    /// 平文で接続してSTARTTLSで昇格（587番）。平文のままでは認証しない。
+    /// Plain connection upgraded with STARTTLS (port 587). Never authenticates in plaintext.
     StartTls,
 }
 
-/// 認証方式。
+/// Authentication method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMethod {
-    /// アプリパスワード（Gmail、iCloud）。
+    /// App password (Gmail, iCloud).
     AppPassword,
-    /// OAuth2のアクセストークンをXOAUTH2で渡す（Outlook.com）。
+    /// OAuth2 access token sent with XOAUTH2 (Outlook.com).
     XOAuth2,
 }
 

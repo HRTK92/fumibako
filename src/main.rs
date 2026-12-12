@@ -1,4 +1,4 @@
-//! fumibako のコマンドラインエントリポイント。
+//! fumibako command-line entry point.
 
 use std::path::PathBuf;
 
@@ -20,47 +20,47 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// IMAPでのログイン・フォルダ一覧・ヘッダー取得と、SMTPの認証を確かめる。
+    /// Checks IMAP login, folder listing and header fetching, and SMTP authentication.
     Probe(ProbeArgs),
-    /// マスター鍵を生成してファイルに書く（既存ファイルは上書きしない）。
+    /// Generates a master key and writes it to a file (never overwrites an existing file).
     Keygen {
         #[arg(long, default_value = "master_key")]
         out: PathBuf,
     },
-    /// MCPサーバーとWeb画面を起動する。
+    /// Starts the MCP server and the web pages.
     Serve(Box<fumibako::config::ServeArgs>),
-    /// 新しい利用者の招待リンク（1回限り）を発行する。
+    /// Issues a one-time invite link for a new user.
     Invite {
         #[command(flatten)]
         admin: AdminArgs,
-        /// 利用者の表示名。
+        /// The user's display name.
         #[arg(long)]
         name: String,
-        /// 有効期間（時間）。
+        /// How long the link stays valid, in hours.
         #[arg(long, default_value_t = 72)]
         hours: i64,
     },
-    /// パスキーをすべてなくした利用者のための復旧リンクを発行する。
+    /// Issues a recovery link for a user who lost all their passkeys.
     Recover {
         #[command(flatten)]
         admin: AdminArgs,
-        /// 利用者ID（`users` で確認する）。
+        /// User ID (see `users`).
         #[arg(long)]
         user: String,
         #[arg(long, default_value_t = 24)]
         hours: i64,
     },
-    /// 利用者を削除する（退会）。メールアカウントの認証情報、パスキー、接続中のクライアントも消える。
+    /// Deletes a user. Their mail account credentials, passkeys and connected clients go too.
     DeleteUser {
         #[command(flatten)]
         admin: AdminArgs,
         #[arg(long)]
         user: String,
-        /// 確認のため、利用者IDをもう一度指定する。
+        /// The user ID again, to confirm.
         #[arg(long)]
         confirm: String,
     },
-    /// 利用者の一覧を出す。
+    /// Lists users.
     Users {
         #[command(flatten)]
         admin: AdminArgs,
@@ -92,10 +92,10 @@ impl AdminArgs {
 struct ProbeArgs {
     #[arg(long)]
     provider: Provider,
-    /// メールアドレス（IMAP/SMTPのユーザー名）。
+    /// Email address (the IMAP/SMTP user name).
     #[arg(long)]
     user: String,
-    /// アプリパスワード（Gmail、iCloud）。引数ではなく環境変数で渡す。
+    /// App password (Gmail, iCloud). Passed through the environment, not as an argument.
     #[arg(
         long = "app-password",
         env = "FUMIBAKO_APP_PASSWORD",
@@ -103,7 +103,7 @@ struct ProbeArgs {
         hide = true
     )]
     app_password: Option<String>,
-    /// OAuth2アクセストークン（Outlook.com）。引数ではなく環境変数で渡す。
+    /// OAuth2 access token (Outlook.com). Passed through the environment, not as an argument.
     #[arg(
         long = "access-token",
         env = "FUMIBAKO_ACCESS_TOKEN",
@@ -111,19 +111,19 @@ struct ProbeArgs {
         hide = true
     )]
     access_token: Option<String>,
-    /// ヘッダーを読むフォルダ。
+    /// Folder to read headers from.
     #[arg(long, default_value = "INBOX")]
     folder: String,
-    /// 新しい順に読むヘッダーの件数。
+    /// Number of headers to read, newest first.
     #[arg(long, default_value_t = 5)]
     limit: u32,
-    /// SMTPの確認を省く。
+    /// Skip the SMTP check.
     #[arg(long)]
     skip_smtp: bool,
-    /// 指定したアドレスへテストメールを1通送る。
+    /// Send one test message to this address.
     #[arg(long)]
     send_to: Option<String>,
-    /// 結果をJSONで出す。
+    /// Print the result as JSON.
     #[arg(long)]
     json: bool,
 }

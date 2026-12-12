@@ -1,4 +1,4 @@
-//! 利用者、パスキー、招待と復旧、Webセッション。
+//! Users, passkeys, invites and recovery, web sessions.
 
 use anyhow::{Context, Result};
 use rusqlite::{OptionalExtension, params};
@@ -22,7 +22,7 @@ pub struct PasskeyInfo {
     pub last_used_at: Option<i64>,
 }
 
-/// 招待（新規ユーザー）か復旧（既存ユーザーへのパスキー追加）。
+/// An invite (new user) or recovery (adding a passkey to an existing user).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invite {
     NewUser { display_name: String },
@@ -30,7 +30,7 @@ pub enum Invite {
 }
 
 impl Store {
-    // ---- ユーザーとパスキー ----
+    // ---- Users and passkeys ----
 
     pub fn create_user(&self, id: &str, display_name: &str, wrapped_dek: &[u8]) -> Result<()> {
         self.conn().execute(
@@ -88,7 +88,7 @@ impl Store {
         Ok(())
     }
 
-    /// 認証に使うパスキー。持ち主が一致しない場合は None（他人の資格情報で入らせない）。
+    /// The passkey used to authenticate. None if the owner doesn't match (no signing in with someone else's credential).
     pub fn passkey(&self, user_id: &str, cred_id: &[u8]) -> Result<Option<Passkey>> {
         let data: Option<String> = self
             .conn()
@@ -141,7 +141,7 @@ impl Store {
         Ok(())
     }
 
-    /// パスキーを削除する。最後の1本は消せない（ログインできなくなるため）。
+    /// Deletes a passkey. The last one can't be deleted (the user would be locked out).
     pub fn delete_passkey(&self, user_id: &str, cred_id: &[u8]) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -162,14 +162,14 @@ impl Store {
     }
 
     pub fn delete_user(&self, user_id: &str) -> Result<bool> {
-        // 関連する行は外部キーの ON DELETE CASCADE で消える。
+        // Related rows go through ON DELETE CASCADE.
         let n = self
             .conn()
             .execute("DELETE FROM users WHERE id = ?1", [user_id])?;
         Ok(n == 1)
     }
 
-    // ---- 招待と復旧 ----
+    // ---- Invites and recovery ----
 
     pub fn create_invite(&self, invite: &Invite, ttl_secs: i64) -> Result<String> {
         let tok = token::generate();
@@ -186,7 +186,7 @@ impl Store {
         Ok(tok)
     }
 
-    /// 有効な招待か確かめる（消費はしない）。
+    /// Checks that an invite is valid (without using it up).
     pub fn peek_invite(&self, tok: &str) -> Result<Option<Invite>> {
         self.conn()
             .query_row(
@@ -209,7 +209,7 @@ impl Store {
             .transpose()
     }
 
-    /// 招待を1回だけ消費する。同時に2回使われても片方だけが成功する。
+    /// Uses an invite exactly once. If used twice at the same time, only one succeeds.
     pub fn consume_invite(&self, tok: &str) -> Result<Option<Invite>> {
         let invite = self.peek_invite(tok)?;
         if invite.is_none() {
@@ -222,7 +222,7 @@ impl Store {
         Ok(if n == 1 { invite } else { None })
     }
 
-    // ---- Webセッション ----
+    // ---- Web sessions ----
 
     pub fn create_session(&self, user_id: &str, ttl_secs: i64) -> Result<String> {
         let tok = token::generate();

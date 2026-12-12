@@ -1,4 +1,4 @@
-//! `list_messages` と `get_message` の結合テスト。IMAP は偽物に差し替える。
+//! Integration tests for `list_messages` and `get_message`. IMAP is faked.
 
 mod common;
 
@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 
-/// メールアドレスごとの受信箱。UIDVALIDITY は 1。
+/// An inbox per email address. UIDVALIDITY is 1.
 #[derive(Default)]
 struct FakeReader {
     boxes: HashMap<String, Vec<MessageSummary>>,
@@ -130,7 +130,7 @@ fn fixture(broken: &[&str]) -> Fixture {
     let acc = t.state.accounts();
     let gmail = acc.save("alice", Provider::Gmail, GMAIL, &pw()).unwrap();
     let icloud = acc.save("alice", Provider::ICloud, ICLOUD, &pw()).unwrap();
-    // Outlook はアクセストークンをキャッシュに入れて、リフレッシュを避ける。
+    // Put an Outlook access token in the cache to avoid refreshing.
     let outlook = acc
         .save(
             "alice",
@@ -188,7 +188,7 @@ async fn latest_messages_merge_all_accounts_newest_first() {
             "g-new", "i-unread", "o-unread", "g-unread", "i-old", "g-old"
         ]
     );
-    // 他の利用者のメールは混ざらない
+    // Other users' mail never shows up
     assert!(!v.to_string().contains("bob-secret"));
 
     let accounts = v["accounts"].as_array().unwrap();
@@ -223,7 +223,7 @@ async fn unread_only_and_limit() {
     let v = f.list(json!({"unread_only": true, "limit": 2})).await;
     assert_eq!(subjects(&v), ["i-unread", "o-unread"]);
 
-    // 上限を超える指定は 50 に丸める（エラーにはしない）
+    // A limit above the maximum is clamped to 50 (not an error)
     let v = f.list(json!({"limit": 1000})).await;
     assert_eq!(v["messages"].as_array().unwrap().len(), 6);
 }
@@ -244,13 +244,13 @@ async fn filter_by_service_or_account() {
     let v = f.list(json!({"account_id": f.icloud})).await;
     assert_eq!(subjects(&v), ["i-unread", "i-old"]);
 
-    // サービスとアカウントの両方を指定して食い違えば、空
+    // A service and account that don't match give an empty result
     let v = f
         .list(json!({"account_id": f.icloud, "service": "gmail"}))
         .await;
     assert!(v["messages"].as_array().unwrap().is_empty());
 
-    // 知らないサービス名は引数の検証で断る
+    // Unknown service names fail argument validation
     let r =
         f.t.mcp(
             Some(&f.token),
@@ -331,7 +331,7 @@ async fn get_message_reads_body_with_truncation() {
     assert_eq!(m["truncated"], json!(true));
     assert_eq!(m["text"].as_str().unwrap().chars().count(), 10);
 
-    // UIDVALIDITY が変わった、消えた、壊れたID
+    // UIDVALIDITY changed, message gone, malformed ID
     let stale = format!("{}:2:2:INBOX", f.gmail);
     assert!(
         f.tool_error("get_message", json!({"id": stale}))

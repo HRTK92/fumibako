@@ -1,7 +1,7 @@
-//! メールアカウントの認証情報の暗号化保存と、IMAP/SMTPで使う認証情報の取り出し。
+//! Encrypted storage of mail account credentials, and loading them for IMAP/SMTP.
 //!
-//! 認証情報は利用者ごとのデータ鍵で暗号化し、AADに利用者IDとアカウントIDを入れる。
-//! 復号した値はメモリ上でゼロ化され、ログにも出さない。
+//! Credentials are encrypted with the user's data key, with the user ID and account ID in the AAD.
+//! Decrypted values are zeroized in memory and never logged.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,7 +19,7 @@ use crate::mail::provider::{AuthMethod, Provider};
 use crate::mail::{Credentials, Secret};
 use crate::store::{MailAccount, Store};
 
-/// 暗号化する中身。
+/// What gets encrypted.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredSecret {
@@ -37,7 +37,7 @@ impl Drop for StoredSecret {
     }
 }
 
-/// 保存する認証情報。
+/// A credential to store.
 pub enum NewSecret {
     AppPassword(SecretString),
     OAuthRefresh(SecretString),
@@ -76,7 +76,7 @@ fn decrypt(dek: &DataKey, account: &MailAccount) -> Result<StoredSecret> {
     serde_json::from_slice(&plain).context("decoding credential")
 }
 
-/// アプリパスワードの表記ゆれ（Gmailの空白区切りなど）を除く。
+/// Normalizes app passwords (e.g. Gmail's space-separated groups).
 pub fn normalize_app_password(raw: &str) -> Result<SecretString> {
     let p: Zeroizing<String> = Zeroizing::new(raw.chars().filter(|c| !c.is_whitespace()).collect());
     if !(8..=64).contains(&p.chars().count()) {
@@ -85,7 +85,7 @@ pub fn normalize_app_password(raw: &str) -> Result<SecretString> {
     Ok(SecretString::from(p.as_str().to_owned()))
 }
 
-/// メールアドレスの最低限の確認と正規化。
+/// Minimal email address check and normalization.
 pub fn normalize_email(raw: &str) -> Result<String> {
     let e = raw.trim().to_ascii_lowercase();
     let valid = e.len() <= 254
@@ -104,7 +104,7 @@ pub fn normalize_email(raw: &str) -> Result<String> {
     Ok(e)
 }
 
-/// 追加前に、その認証情報で実際にログインできるか確かめる。テストでは差し替える。
+/// Before adding an account, checks that the credentials actually log in. Swapped out in tests.
 pub trait AccountVerifier: Send + Sync {
     fn verify<'a>(
         &'a self,
@@ -113,7 +113,7 @@ pub trait AccountVerifier: Send + Sync {
     ) -> BoxFuture<'a, Result<()>>;
 }
 
-/// IMAPでログインして確かめる。SMTPは送信時（ステップ5）に確かめる。
+/// Checks by logging in over IMAP. SMTP is checked when sending (step 5).
 pub struct ImapVerifier;
 
 impl AccountVerifier for ImapVerifier {
@@ -136,7 +136,7 @@ impl AccountVerifier for ImapVerifier {
     }
 }
 
-/// Outlook のアクセストークンのキャッシュ（メモリのみ）。
+/// Cache of Outlook access tokens (memory only).
 #[derive(Default)]
 pub struct AccessTokenCache {
     inner: Mutex<HashMap<String, (Instant, SecretString)>>,
@@ -144,7 +144,7 @@ pub struct AccessTokenCache {
 
 impl AccessTokenCache {
     pub fn put(&self, account_id: &str, token: SecretString, expires_in: Duration) {
-        // 期限の少し前に使わなくなるよう、1分の余裕を見る。
+        // Stop using a token one minute before it expires.
         let until = Instant::now() + expires_in.saturating_sub(Duration::from_secs(60));
         self.inner
             .lock()
@@ -166,7 +166,7 @@ impl AccessTokenCache {
     }
 }
 
-/// 利用者のアカウント操作。必要な依存をまとめて受け取る。
+/// Account operations for a user, with the dependencies they need.
 pub struct Accounts<'a> {
     pub store: &'a Store,
     pub master: &'a MasterKey,
@@ -175,7 +175,7 @@ pub struct Accounts<'a> {
 }
 
 impl Accounts<'_> {
-    /// 認証情報を暗号化して保存し、アカウントIDを返す。
+    /// Encrypts and stores the credential, returning the account ID.
     pub fn save(
         &self,
         user_id: &str,
@@ -195,7 +195,7 @@ impl Accounts<'_> {
         self.store.delete_mail_account(user_id, account_id)
     }
 
-    /// IMAP/SMTPに渡す認証情報を用意する。Outlook は必要ならアクセストークンを更新する。
+    /// Prepares credentials for IMAP/SMTP. For Outlook, refreshes the access token if needed.
     pub async fn credentials(
         &self,
         user_id: &str,
@@ -253,7 +253,7 @@ impl Accounts<'_> {
             }
             Err(RefreshError::Other(e)) => return Err(e),
         };
-        // 新しいリフレッシュトークンが返ったら保存し直す（古いものは使えなくなることがある）。
+        // If a new refresh token comes back, store it (the old one may stop working).
         if let Some(new_refresh) = &tokens.refresh_token {
             let blob = encrypt(
                 dek,
@@ -303,7 +303,7 @@ mod tests {
             )
             .unwrap();
 
-        // 保存値は平文を含まない
+        // The stored value contains no plaintext
         let row = store.mail_account("u1", &id).unwrap().unwrap();
         assert!(!row.secret.windows(16).any(|w| w == b"abcdabcdabcdabcd"));
 
@@ -314,7 +314,7 @@ mod tests {
             Secret::AppPassword(p) => assert_eq!(p.expose_secret(), "abcdabcdabcdabcd"),
             Secret::AccessToken(_) => panic!("wrong secret kind"),
         }
-        // 他人のアカウントIDでは取り出せない
+        // Another user's account ID gives nothing
         assert!(acc.credentials("u2", &id).await.is_err());
     }
 
@@ -344,7 +344,7 @@ mod tests {
                 &NewSecret::AppPassword(SecretString::from("password-b")),
             )
             .unwrap();
-        // DBを書き換えて a の暗号文を b に移しても、AADが違うので復号できない
+        // Moving a's ciphertext to b in the database fails to decrypt because the AAD differs
         let blob_a = store.mail_account("u1", &a).unwrap().unwrap().secret;
         store.update_mail_secret("u1", &b, &blob_a).unwrap();
         assert!(acc.credentials("u1", &b).await.is_err());
@@ -370,7 +370,7 @@ mod tests {
             .unwrap();
         let err = acc.credentials("u1", &id).await.unwrap_err();
         assert!(err.to_string().contains("設定されていません"));
-        // キャッシュ済みならリフレッシュせずに使う
+        // A cached token is used without refreshing
         tokens.put(&id, SecretString::from("cached"), Duration::from_secs(3600));
         let (_, creds) = acc.credentials("u1", &id).await.unwrap();
         assert!(matches!(creds.secret, Secret::AccessToken(t) if t.expose_secret() == "cached"));

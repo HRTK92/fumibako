@@ -1,11 +1,11 @@
-//! fumibako: Gmail・iCloud・Outlook.comをまとめるメールMCPサーバー。
+//! fumibako: a mail MCP server for Gmail, iCloud and Outlook.com.
 //!
-//! - `auth`: OAuth 認可サーバー（Claude からの接続）、CIMD、トークン
-//! - `mail`: メールサーバーとの接続、プロバイダ、アカウントの暗号化保存
-//! - `mcp`: MCP のツール
-//! - `server`: アプリの状態、ルーター、起動
-//! - `store`: SQLite の保存層
-//! - `web`: 利用者向けの画面とパスキー
+//! - `auth`: OAuth authorization server (connections from Claude), CIMD, tokens
+//! - `mail`: mail server connections, providers, encrypted account storage, reading mail
+//! - `mcp`: MCP tools
+//! - `server`: app state, router, startup
+//! - `store`: SQLite storage
+//! - `web`: user-facing pages and passkeys
 
 pub mod auth;
 pub mod config;

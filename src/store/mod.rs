@@ -1,7 +1,7 @@
-//! SQLiteの保存層。ユーザー、パスキー、招待、Webセッション、OAuthの許可とトークン。
+//! SQLite storage: users, passkeys, invites, web sessions, OAuth grants and tokens.
 //!
-//! トークン類はハッシュだけを保存する。各操作は短いので、1本の接続をMutexで共有する。
-//! 利用者が増えて待ちが目立つようになったら接続プールに替える。
+//! Tokens are stored only as hashes. Operations are short, so one connection is shared behind a Mutex.
+//! Switch to a connection pool if waiting becomes noticeable as users grow.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -120,11 +120,11 @@ impl Store {
     }
 
     pub(super) fn conn(&self) -> MutexGuard<'_, Connection> {
-        // 他のスレッドがパニックしても接続自体は壊れていないので使い続ける。
+        // A panic in another thread doesn't break the connection itself, so keep using it.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 期限切れの行を消す。定期的に呼ぶ。
+    /// Deletes expired rows. Called periodically.
     pub fn purge_expired(&self) -> Result<()> {
         let t = now();
         self.conn().execute_batch(&format!(
@@ -213,14 +213,14 @@ mod tests {
             .unwrap();
         assert_eq!(gid, g);
         assert!(s.authenticate(&t2.access_token).unwrap().is_some());
-        // 別クライアントからは使えない
+        // Unusable from another client
         assert_eq!(
             s.rotate_refresh(&t2.refresh_token, "other", 60, 600)
                 .unwrap()
                 .unwrap_err(),
             RedeemError::Invalid
         );
-        // 古いリフレッシュトークンの再利用で系列ごと失効
+        // Reusing an old refresh token revokes the whole family
         assert_eq!(
             s.rotate_refresh(&t1.refresh_token, "cid", 60, 600)
                 .unwrap()
@@ -252,7 +252,7 @@ mod tests {
             s.authenticate(&t2.access_token).unwrap().unwrap().user_id,
             "u2"
         );
-        // u2 は u1 の許可を失効できない
+        // u2 can't revoke u1's grant
         assert!(!s.revoke_grant("u2", &g1).unwrap());
         assert!(s.authenticate(&t1.access_token).unwrap().is_some());
         assert!(s.revoke_grant("u1", &g1).unwrap());
@@ -277,14 +277,14 @@ mod tests {
                 Ok(id.as_bytes().to_vec())
             })
             .unwrap();
-        // 同じアドレスの再追加は置き換え（IDは変わらない）
+        // Adding the same address again replaces it (the ID stays)
         let again = s
             .upsert_mail_account("u1", "gmail", "a@gmail.com", |_| Ok(b"new".to_vec()))
             .unwrap();
         assert_eq!(id, again);
         assert_eq!(s.mail_account("u1", &id).unwrap().unwrap().secret, b"new");
         assert_eq!(s.list_mail_accounts("u1").unwrap().len(), 1);
-        // 他人からは見えず、消せない
+        // Invisible to others, and they can't delete it
         assert!(s.mail_account("u2", &id).unwrap().is_none());
         assert!(s.list_mail_accounts("u2").unwrap().is_empty());
         assert!(!s.delete_mail_account("u2", &id).unwrap());

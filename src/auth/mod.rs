@@ -1,4 +1,4 @@
-//! Claude（MCPクライアント）からの接続を認可する部分。
+//! Authorizing connections from Claude (the MCP client).
 
 pub mod cimd;
 pub mod oauth;

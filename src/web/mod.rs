@@ -1,8 +1,8 @@
-//! 利用者向けの画面と、その共通部分（テンプレート、セッション、表示用の整形）。
+//! User-facing pages and what they share (templates, sessions, formatting).
 //!
-//! - `pages`: アカウント画面、ログイン画面、招待
-//! - `passkey`: パスキーの登録とログイン（ブラウザから呼ぶ JSON API）
-//! - `accounts`: メールアカウントの追加・削除と Outlook.com の連携
+//! - `pages`: account page, login page, invites
+//! - `passkey`: passkey registration and login (JSON API called from the browser)
+//! - `accounts`: adding and deleting mail accounts, connecting Outlook.com
 
 pub mod accounts;
 mod pages;
@@ -25,7 +25,7 @@ pub fn routes() -> Router<Shared> {
         .route("/static/webauthn.js", get(js))
 }
 
-// ---- テンプレート ----
+// ---- Templates ----
 
 #[derive(Template)]
 #[template(path = "message.html")]
@@ -119,7 +119,7 @@ fn static_file(content_type: &'static str, body: &'static str) -> Response {
         .into_response()
 }
 
-// ---- セッション ----
+// ---- Sessions ----
 
 pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
@@ -156,7 +156,7 @@ pub(crate) fn start_session(state: &Shared, user_id: &str) -> anyhow::Result<Hea
     Ok(session_cookie(state, &tok, SESSION_TTL))
 }
 
-/// ログイン後の戻り先。同じサイト内の相対パスだけを受け付ける（オープンリダイレクト対策）。
+/// Where to go after login. Only same-site relative paths are accepted (no open redirects).
 pub(crate) fn safe_next(next: Option<&str>) -> String {
     match next {
         Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.contains('\\') => n.to_owned(),
@@ -164,11 +164,11 @@ pub(crate) fn safe_next(next: Option<&str>) -> String {
     }
 }
 
-/// UNIX時刻を「YYYY-MM-DD HH:MM UTC」にする。
+/// Formats UNIX time as "YYYY-MM-DD HH:MM UTC".
 pub fn format_time(ts: i64) -> String {
     let days = ts.div_euclid(86_400);
     let secs = ts.rem_euclid(86_400);
-    // Howard Hinnant の civil_from_days
+    // Howard Hinnant's civil_from_days
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

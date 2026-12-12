@@ -1,4 +1,4 @@
-//! メールアカウント。認証情報は暗号化済みの値を受け取って保存するだけで、鍵には触れない。
+//! Mail accounts. Stores already-encrypted credentials and never touches keys.
 
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use super::Store;
 use crate::auth::token::now;
 
-/// メールアカウント。`secret` はユーザーのデータ鍵で暗号化した認証情報。
+/// A mail account. `secret` is the credential encrypted with the user's data key.
 #[derive(Debug, Clone)]
 pub struct MailAccount {
     pub id: String,
@@ -19,10 +19,10 @@ pub struct MailAccount {
 }
 
 impl Store {
-    // ---- メールアカウント ----
+    // ---- Mail accounts ----
 
-    /// アカウントを追加する。同じ利用者・サービス・アドレスがあれば認証情報を置き換える。
-    /// `encrypt` はアカウントIDを受け取り暗号文を返す（IDをAADに入れるため）。
+    /// Adds an account. If the same user, service and address exist, the credential is replaced.
+    /// `encrypt` gets the account ID and returns the ciphertext (the ID goes into the AAD).
     pub fn upsert_mail_account(
         &self,
         user_id: &str,
@@ -76,7 +76,7 @@ impl Store {
         Ok(rows)
     }
 
-    /// 利用者自身のアカウントだけを返す。他人のアカウントIDなら None。
+    /// Returns only the user's own account. None for anyone else's account ID.
     pub fn mail_account(&self, user_id: &str, account_id: &str) -> Result<Option<MailAccount>> {
         Ok(self
             .conn()
@@ -89,7 +89,7 @@ impl Store {
             .optional()?)
     }
 
-    /// 認証情報を差し替える（Outlookのリフレッシュトークンの交換など）。
+    /// Replaces the credential (e.g. when Outlook rotates the refresh token).
     pub fn update_mail_secret(&self, user_id: &str, account_id: &str, secret: &[u8]) -> Result<()> {
         self.conn().execute(
             "UPDATE mail_accounts SET secret = ?3, updated_at = ?4, last_error = NULL \

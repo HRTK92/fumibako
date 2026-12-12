@@ -1,4 +1,4 @@
-//! メールアカウントの追加・削除と、Outlook.com の連携画面。
+//! Adding and deleting mail accounts, and connecting Outlook.com.
 
 use axum::Router;
 use axum::extract::{Form, Query, State};
@@ -67,7 +67,7 @@ async fn add_app_password_account(
         Err(e) => return error_page(StatusCode::BAD_REQUEST, &e.to_string()),
     };
 
-    // 保存する前に、実際にログインできるか確かめる。
+    // Before saving, check that the credentials actually log in.
     let creds = Credentials {
         username: email.clone(),
         secret: Secret::AppPassword(password.clone()),
@@ -175,7 +175,7 @@ async fn outlook_callback(
             "Outlook.com の連携はこのサーバーでは設定されていません。",
         );
     };
-    // state は1回だけ使える。ログイン中の本人が始めたものでなければ受け付けない。
+    // state is single-use, and must have been started by the signed-in user.
     let Some(pending) = q
         .state
         .as_deref()

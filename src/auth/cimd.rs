@@ -1,10 +1,10 @@
-//! CIMD（OAuth Client ID Metadata Document）。client_id はHTTPSのURLで、その先にある
-//! JSONがクライアントの情報になる。動的クライアント登録（DCR）は実装しない。
+//! CIMD (OAuth Client ID Metadata Document). The client_id is an HTTPS URL and the
+//! JSON document behind it describes the client. Dynamic client registration (DCR) is not implemented.
 //!
-//! 外部URLを取りに行くので SSRF に気をつける。
-//! - 取得先のホストは許可リストに限る
-//! - 名前解決の結果が内部アドレスなら接続しない（解決結果をそのまま接続に使い、再解決させない）
-//! - リダイレクトは追わない。応答の大きさと時間に上限を設ける
+//! Fetching external URLs means guarding against SSRF:
+//! - only hosts on the allowlist are fetched
+//! - if a name resolves to an internal address, don't connect (the resolved addresses are used as is, no re-resolution)
+//! - redirects are not followed; response size and time are capped
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -42,12 +42,12 @@ impl ClientMetadata {
     }
 }
 
-/// メタデータの取得元。テストでは固定値を返す実装に差し替える。
+/// Where metadata comes from. Tests swap in an implementation that returns fixed documents.
 pub trait MetadataSource: Send + Sync {
     fn fetch<'a>(&'a self, client_id: &'a Url) -> BoxFuture<'a, Result<ClientMetadata>>;
 }
 
-/// client_id のURLとして受け付ける形かを確かめる（取得前の検査）。
+/// Checks that a client_id is an acceptable URL (before fetching it).
 pub fn validate_client_id(client_id: &str, allowed_hosts: &[String]) -> Result<Url> {
     let url = Url::parse(client_id).context("client_id must be a URL")?;
     if url.scheme() != "https" {
@@ -69,7 +69,7 @@ pub fn validate_client_id(client_id: &str, allowed_hosts: &[String]) -> Result<U
     Ok(url)
 }
 
-/// 取得した文書の中身を確かめる。
+/// Checks the contents of a fetched document.
 pub fn validate_metadata(client_id: &Url, meta: &ClientMetadata) -> Result<()> {
     if meta.client_id != client_id.as_str() {
         bail!("client_id in the document does not match its URL");
@@ -92,7 +92,7 @@ pub fn validate_metadata(client_id: &Url, meta: &ClientMetadata) -> Result<()> {
     }
 }
 
-/// 公開インターネット上のアドレスか。内部・予約済みのアドレスへは接続しない。
+/// Whether an address is on the public internet. Internal and reserved addresses are never contacted.
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
@@ -130,7 +130,7 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || o[0] >= 240)
 }
 
-/// 解決結果から内部アドレスを除く名前解決。1つでも内部アドレスが混じれば失敗にする。
+/// A resolver that rejects internal addresses. One internal address in the result fails the whole lookup.
 struct PublicOnlyResolver;
 
 impl reqwest::dns::Resolve for PublicOnlyResolver {
@@ -216,7 +216,7 @@ impl MetadataSource for HttpMetadataSource {
     }
 }
 
-/// テスト用: 決まった文書を返す。
+/// For tests: returns fixed documents.
 pub struct StaticMetadataSource(pub Vec<ClientMetadata>);
 
 impl MetadataSource for StaticMetadataSource {

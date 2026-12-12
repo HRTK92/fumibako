@@ -6,10 +6,10 @@ services:
     environment:
       PUBLIC_URL: https://mail.example.com
       ACME_EMAIL: admin@example.com
-      # 動作を確かめてから true にする（既定は Let's Encrypt のステージング）
+      # Set to true once everything works (the default is Let's Encrypt staging)
       ACME_PRODUCTION: "false"
       MASTER_KEY_FILE: /run/secrets/master_key
-      # Outlook.com 連携（Microsoft Entra で登録したアプリ）。使わないなら消す
+      # Outlook.com (an app registered in Microsoft Entra). Remove if unused
       # MS_CLIENT_ID: 00000000-0000-0000-0000-000000000000
       # MS_CLIENT_SECRET_FILE: /run/secrets/ms_client_secret
     user: "65532:65532"

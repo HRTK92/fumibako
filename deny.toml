@@ -1,4 +1,4 @@
-# cargo deny check: 既知の脆弱性、ライセンス、依存の取得元を確認する。
+# cargo deny check: known vulnerabilities, licenses and dependency sources.
 
 [advisories]
 yanked = "deny"
@@ -15,7 +15,7 @@ allow = [
     "Zlib",
     "CDLA-Permissive-2.0",
     "0BSD",
-    # webauthn-rs。ファイル単位のコピーレフトで、改変せずに使う限り義務は生じない
+    # webauthn-rs. File-level copyleft: no obligations as long as the files are used unmodified
     "MPL-2.0",
 ]
 

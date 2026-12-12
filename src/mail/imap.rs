@@ -1,4 +1,4 @@
-//! IMAP over TLS（993番）。rustlsとwebpki-rootsだけを使い、OSの証明書ストアに頼らない。
+//! IMAP over TLS (port 993). Uses only rustls and webpki-roots, not the OS certificate store.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -19,7 +19,7 @@ pub type ImapSession = Session<TlsStream<TcpStream>>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// 共有するTLS設定。プロセス内で1回だけ作る。
+/// Shared TLS configuration, built once per process.
 pub(crate) fn tls_config() -> Arc<tokio_rustls::rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<tokio_rustls::rustls::ClientConfig>> = OnceLock::new();
     CONFIG
@@ -39,7 +39,7 @@ pub(crate) fn tls_config() -> Arc<tokio_rustls::rustls::ClientConfig> {
         .clone()
 }
 
-/// TLSで接続し、サーバーの挨拶を読んで、ログインまで済ませる。
+/// Connects over TLS, reads the greeting and logs in.
 pub async fn connect(host: &str, port: u16, creds: &Credentials) -> Result<ImapSession> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
         .await
@@ -72,8 +72,8 @@ pub async fn connect(host: &str, port: u16, creds: &Credentials) -> Result<ImapS
     Ok(session)
 }
 
-/// XOAUTH2。失敗時にサーバーはエラーJSONを継続応答で返すので、2回目以降は空で応じて
-/// タグ付きのNOを受け取る（RFCではなくGoogle/Microsoftの仕様）。
+/// XOAUTH2. On failure the server sends an error JSON as a continuation; we answer it with an empty
+/// response and get a tagged NO (Google/Microsoft behavior, not an RFC).
 struct XOAuth2 {
     initial: Option<Vec<u8>>,
 }
@@ -94,11 +94,11 @@ impl Authenticator for XOAuth2 {
     }
 }
 
-/// フォルダの一覧項目。
+/// A folder list entry.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Folder {
     pub name: String,
-    /// RFC 6154の特殊用途（\Sent、\Trash など）。
+    /// RFC 6154 special use (\Sent, \Trash, ...).
     pub special_use: Option<String>,
     pub selectable: bool,
 }
@@ -140,7 +140,7 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
     Ok(folders)
 }
 
-/// 読み取り専用で開いたフォルダの状態。同期の基準になる。
+/// State of a folder opened read-only. The basis for syncing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct FolderState {
     pub uid_validity: u32,
@@ -148,7 +148,7 @@ pub struct FolderState {
     pub exists: u32,
 }
 
-/// EXAMINE（読み取り専用）で開く。既読フラグを変えないため SELECT は使わない。
+/// Opens a folder with EXAMINE (read-only). SELECT is not used so that \Seen flags never change.
 pub async fn examine(session: &mut ImapSession, folder: &str) -> Result<FolderState> {
     let mailbox = session
         .examine(folder)
@@ -164,7 +164,7 @@ pub async fn examine(session: &mut ImapSession, folder: &str) -> Result<FolderSt
     })
 }
 
-/// 一覧用のヘッダー情報。本文は含まない。
+/// Header information for a list. No body.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HeaderSummary {
     pub uid: u32,
@@ -173,7 +173,7 @@ pub struct HeaderSummary {
     pub date: Option<String>,
 }
 
-/// 末尾（新しい側）から最大 `limit` 件のヘッダーを取る。事前に examine しておくこと。
+/// Fetches up to `limit` headers from the end (newest side). Call examine first.
 pub async fn recent_headers(
     session: &mut ImapSession,
     state: &FolderState,
@@ -204,7 +204,7 @@ pub async fn recent_headers(
     Ok(out)
 }
 
-/// RFC 2047 などの文字コードは mail-parser に任せる（ISO-2022-JPの件名もここで戻る）。
+/// Charsets such as RFC 2047 are left to mail-parser (ISO-2022-JP subjects are decoded here too).
 pub(crate) fn parse_header_summary(uid: u32, raw: &[u8]) -> HeaderSummary {
     let s = super::reader::summarize(uid, raw, None, false, false);
     HeaderSummary {
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn decodes_japanese_subject() {
-        // 「テスト」をISO-2022-JPでBエンコードしたもの
+        // "テスト" in ISO-2022-JP, B-encoded
         let raw = b"Subject: =?ISO-2022-JP?B?GyRCJUYlOSVIGyhC?=\r\n\
 From: =?UTF-8?B?5bGx55Sw?= <yamada@example.jp>\r\n\
 Date: Sat, 12 Dec 2026 09:00:00 +0900\r\n\r\n";

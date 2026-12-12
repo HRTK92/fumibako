@@ -1,11 +1,11 @@
-//! エンベロープ暗号化。
+//! Envelope encryption.
 //!
-//! - マスター鍵（32バイト）はDocker secretなどからプロセスに渡し、ディスクのDBには置かない。
-//! - ユーザーごとのデータ鍵（DEK）をマスター鍵で包み（wrap）、包んだ値をDBに置く。
-//! - 認証情報や本文キャッシュはDEKで暗号化する。追加認証データ（AAD）に用途と
-//!   持ち主を入れ、別ユーザーや別メッセージの暗号文へのすり替えを復号失敗にする。
+//! - The 32-byte master key is passed to the process (e.g. as a Docker secret) and never stored with the database.
+//! - Each user's data encryption key (DEK) is wrapped with the master key; only the wrapped value is stored.
+//! - Credentials and the body cache are encrypted with the DEK. The additional authenticated data (AAD) names the
+//!   purpose and the owner, so ciphertext swapped in from another user or message fails to decrypt.
 //!
-//! 暗号文の形式: `version(1) || nonce(24) || ciphertext+tag`。方式はXChaCha20-Poly1305。
+//! Ciphertext format: `version(1) || nonce(24) || ciphertext+tag`, using XChaCha20-Poly1305.
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -32,7 +32,7 @@ pub enum CryptoError {
     Encrypt,
 }
 
-/// 32バイトの鍵。メモリ上ではゼロ化され、Debugでも中身を出さない。
+/// A 32-byte key. Zeroized in memory and never shown by Debug.
 pub struct Key(SecretBox<[u8; KEY_LEN]>);
 
 impl Key {
@@ -98,11 +98,11 @@ impl std::fmt::Debug for Key {
     }
 }
 
-/// マスター鍵。DEKを包む用途にだけ使う。
+/// The master key. Only used to wrap DEKs.
 #[derive(Debug)]
 pub struct MasterKey(Key);
 
-/// ユーザーごとのデータ鍵。
+/// A user's data encryption key.
 #[derive(Debug)]
 pub struct DataKey(Key);
 
@@ -111,7 +111,7 @@ impl MasterKey {
         Key::from_slice(bytes).map(Self)
     }
 
-    /// 新しいDEKを作り、包んだ値と一緒に返す。
+    /// Creates a new DEK and returns it with its wrapped form.
     pub fn new_data_key(&self, user_id: &str) -> Result<(DataKey, Vec<u8>), CryptoError> {
         let dek = Key::generate();
         let wrapped = self.0.seal(&aad::wrap(user_id), dek.0.expose_secret())?;
@@ -134,7 +134,7 @@ impl DataKey {
     }
 }
 
-/// AADの組み立て。各要素は長さ付きで連結し、区切り文字の衝突で別の組と一致しないようにする。
+/// AAD construction. Each part is length-prefixed so different tuples can never collide through separators.
 pub mod aad {
     const DOMAIN: &[u8] = b"fumibako/v1";
 
@@ -163,12 +163,12 @@ pub mod aad {
         Context::new("dek-wrap", &[user_id.as_bytes()]).0
     }
 
-    /// メールアカウントの認証情報（アプリパスワード、リフレッシュトークン）。
+    /// Mail account credentials (app password or refresh token).
     pub fn credential(user_id: &str, account_id: &str) -> Context {
         Context::new("credential", &[user_id.as_bytes(), account_id.as_bytes()])
     }
 
-    /// 本文キャッシュ。キーと同じ組（ユーザー、アカウント、フォルダ、UIDVALIDITY、UID）。
+    /// Body cache, bound to the same tuple as its key (user, account, folder, UIDVALIDITY, UID).
     pub fn body_cache(
         user_id: &str,
         account_id: &str,
@@ -288,7 +288,7 @@ mod tests {
     }
 }
 
-/// マスター鍵ファイル（base64の1行）を読み書きする。
+/// Reads and writes the master key file (one line of base64).
 pub mod keyfile {
     use std::io::Write;
     use std::path::Path;
@@ -301,7 +301,7 @@ pub mod keyfile {
 
     use super::{Key, MasterKey};
 
-    /// 新しいマスター鍵を作り、所有者だけが読める権限で書き出す。既存ファイルは上書きしない。
+    /// Creates a new master key and writes it readable by the owner only. Never overwrites an existing file.
     pub fn generate(path: &Path) -> Result<()> {
         let key = Key::generate();
         let encoded = Zeroizing::new(STANDARD.encode(key.0.expose_secret()));

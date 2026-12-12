@@ -1,4 +1,4 @@
-//! メールサーバーとの接続（IMAPでの取得、SMTPでの送信）。
+//! Connections to mail servers (fetching with IMAP, sending with SMTP).
 
 pub mod accounts;
 pub mod imap;
@@ -11,14 +11,14 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::mail::provider::AuthMethod;
 
-/// 1つのメールアカウントへの接続に必要な情報。
+/// What is needed to connect to one mail account.
 #[derive(Debug, Clone)]
 pub struct Credentials {
     pub username: String,
     pub secret: Secret,
 }
 
-/// アプリパスワードかOAuth2アクセストークン。どちらもログに出さない。
+/// An app password or an OAuth2 access token. Neither is ever logged.
 #[derive(Debug, Clone)]
 pub enum Secret {
     AppPassword(SecretString),
@@ -34,7 +34,7 @@ impl Secret {
     }
 }
 
-/// SASL XOAUTH2の初回応答（base64化する前）を作る。
+/// Builds the SASL XOAUTH2 initial response (before base64).
 pub(crate) fn xoauth2_initial_response(user: &str, token: &SecretString) -> Vec<u8> {
     format!(
         "user={user}\x01auth=Bearer {}\x01\x01",

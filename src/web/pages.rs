@@ -1,4 +1,4 @@
-//! アカウント画面、ログイン画面、招待、アカウント管理の操作。
+//! Account page, login page, invites, and account management actions.
 
 use askama::Template;
 use axum::Router;
@@ -68,7 +68,7 @@ struct AccountPage<'a> {
     outlook_enabled: bool,
 }
 
-/// 画面に出すサービス名。
+/// Service name shown on pages.
 pub fn service_label(provider: &str) -> &'static str {
     match provider {
         "gmail" => "Gmail",
@@ -78,7 +78,7 @@ pub fn service_label(provider: &str) -> &'static str {
     }
 }
 
-// ---- 画面 ----
+// ---- Pages ----
 
 async fn home(State(state): State<Shared>, headers: HeaderMap) -> Response {
     let Some(user) = current_user(&state, &headers) else {
@@ -179,7 +179,7 @@ async fn invite(State(state): State<Shared>, Path(token): Path<String>) -> Respo
     }
 }
 
-// ---- アカウント管理 ----
+// ---- Account management ----
 
 #[derive(Deserialize)]
 struct IdForm {

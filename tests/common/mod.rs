@@ -1,5 +1,5 @@
-//! 結合テストの共通部分。ルーターに直接リクエストを送る。
-//! パスキーの儀式はブラウザが要るので、利用者とログイン済みセッションは直接作る。
+//! Shared parts of the integration tests. Requests go straight to the router.
+//! Passkey ceremonies need a browser, so users and signed-in sessions are created directly.
 
 #![allow(dead_code)]
 
@@ -58,7 +58,7 @@ impl TestApp {
         Self::with(|_| {})
     }
 
-    /// 状態を組み立てたあと、`Arc` に包む前に差し替えができる。
+    /// Allows replacing parts of the state after it is built, before it is wrapped in `Arc`.
     pub fn with(configure: impl FnOnce(&mut AppState)) -> Self {
         let config =
             Config::new(&ISSUER.parse().unwrap(), false, vec!["claude.ai".into()]).unwrap();
@@ -83,7 +83,7 @@ impl TestApp {
         }
     }
 
-    /// 利用者を作り（データ鍵も本物）、ログイン済みのセッションクッキーを返す。
+    /// Creates a user (with a real data key) and returns a signed-in session cookie.
     pub fn user(&self, id: &str, name: &str) -> String {
         let (_, wrapped) = self.state.master.new_data_key(id).unwrap();
         self.state.store.create_user(id, name, &wrapped).unwrap();
@@ -91,7 +91,7 @@ impl TestApp {
         format!("__Host-fumibako={tok}")
     }
 
-    /// OAuth を経ずに、その利用者のアクセストークンを発行する。
+    /// Issues an access token for the user without going through OAuth.
     pub fn access_token(&self, user_id: &str) -> String {
         let grant = self
             .state
@@ -153,7 +153,7 @@ impl TestApp {
         self.send(b.body(Body::from(body)).unwrap()).await
     }
 
-    /// ブラウザからのフォーム送信（同じオリジン）。
+    /// A form POST from the browser (same origin).
     pub async fn browser_post(&self, uri: &str, form: &[(&str, &str)], cookie: &str) -> Resp {
         self.post_form(uri, form, Some(cookie), Some(ISSUER)).await
     }
@@ -171,7 +171,7 @@ impl TestApp {
             .await
     }
 
-    /// ツールを呼び、JSON-RPC の result を返す。
+    /// Calls a tool and returns the JSON-RPC result.
     pub async fn call_tool(&self, token: &str, name: &str, arguments: Value) -> Value {
         let r = self
             .mcp(

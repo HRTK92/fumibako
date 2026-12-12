@@ -1,7 +1,7 @@
-//! MCPのツール。
+//! MCP tools.
 //!
-//! 呼び出し元のユーザーは、認証ミドルウェアがアクセストークンから決めて
-//! リクエストの拡張に入れた `AccessContext` からだけ取る。ツール引数では受けない。
+//! The calling user comes only from the `AccessContext` that the auth middleware derives from the
+//! access token and puts in the request extensions. It is never taken from tool arguments.
 
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ impl MailServer {
     }
 }
 
-/// `Parts` からトークンの持ち主を取り出す。ミドルウェアを通っていなければエラー。
+/// Gets the token's owner from `Parts`. Errors if the request didn't pass the middleware.
 fn caller(parts: &http::request::Parts) -> Result<&AccessContext, String> {
     parts
         .extensions
@@ -41,7 +41,7 @@ fn caller(parts: &http::request::Parts) -> Result<&AccessContext, String> {
         .ok_or_else(|| "unauthenticated".to_owned())
 }
 
-/// `list_accounts` の結果。
+/// Result of `list_accounts`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AccountList {
     pub accounts: Vec<AccountSummary>,
@@ -49,12 +49,12 @@ pub struct AccountList {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AccountSummary {
-    /// 他のツールでアカウントを指定するときのID。
+    /// The ID to use when naming this account in other tools.
     pub id: String,
-    /// gmail、icloud、outlook のいずれか。
+    /// One of gmail, icloud, outlook.
     pub service: String,
     pub email: String,
-    /// 再接続が必要などの状態。問題がなければ省く。
+    /// A problem such as needing to reconnect. Omitted when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

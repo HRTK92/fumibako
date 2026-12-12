@@ -1,4 +1,4 @@
-//! OAuth 認可から MCP ツール呼び出しまでを、ルーターに直接リクエストを送って確かめる。
+//! From OAuth authorization to MCP tool calls, sending requests straight to the router.
 
 mod common;
 
@@ -12,7 +12,7 @@ use url::Url;
 
 const VERIFIER: &str = "a-very-long-pkce-code-verifier-that-is-at-least-43-chars";
 
-/// 共通の `TestApp` に、この試験で使う OAuth の手順を足したもの。
+/// The shared `TestApp` plus the OAuth steps these tests use.
 struct Harness {
     t: TestApp,
 }
@@ -54,7 +54,7 @@ impl Harness {
         (r.status, r.headers, r.body)
     }
 
-    /// 認可リクエストから同意までを進め、認可コードを返す。
+    /// Goes from the authorization request through consent and returns the authorization code.
     async fn authorize(&self, cookie: &str) -> String {
         let (status, headers, _) = self.get(&authorize_uri(&[]), None).await;
         assert_eq!(
@@ -230,7 +230,7 @@ async fn full_flow_with_refresh_rotation() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("花子"), "{body}");
 
-    // 認可コードは1回限り。2回目は許可ごと失効する。
+    // An authorization code is single-use. A second use revokes the grant.
     let (status, err) = h.exchange(&code, VERIFIER).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(err["error"], "invalid_grant");
@@ -241,7 +241,7 @@ async fn full_flow_with_refresh_rotation() {
         "code reuse must revoke the grant"
     );
 
-    // 新しい許可で、リフレッシュトークンの交換と再利用検知を確かめる。
+    // With a new grant, check refresh token rotation and reuse detection.
     let code = h.authorize(&cookie).await;
     let (_, tokens) = h.exchange(&code, VERIFIER).await;
     let refresh1_new = tokens["refresh_token"].as_str().unwrap().to_owned();
@@ -289,7 +289,7 @@ async fn tokens_are_bound_to_their_user() {
 async fn authorize_rejects_bad_requests() {
     let h = Harness::new();
 
-    // 未知のクライアントや未登録のリダイレクト先にはリダイレクトしない。
+    // Never redirect to unknown clients or unregistered redirect URIs.
     for overrides in [
         vec![("client_id", "https://evil.example/meta.json")],
         vec![("client_id", "https://claude.ai/unknown.json")],
@@ -304,7 +304,7 @@ async fn authorize_rejects_bad_requests() {
         assert!(headers.get(header::LOCATION).is_none(), "{overrides:?}");
     }
 
-    // リダイレクト先が確かなら、エラーはクライアントへ返す。
+    // Once the redirect URI is trusted, errors go back to the client.
     for (overrides, expected) in [
         (
             vec![("resource", "https://other.example/mcp")],
@@ -335,13 +335,13 @@ async fn consent_requires_login_and_same_origin() {
     let consent = location(&headers);
     let req = consent.split_once("req=").unwrap().1.to_owned();
 
-    // 未ログインならパスキーのログイン画面
+    // Not signed in: the passkey login page
     let (status, _, body) = h.get(&consent, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&body).contains("パスキーでログイン"));
 
     let cookie = h.user_with_session("55555555-5555-4555-8555-555555555555", "X");
-    // 別オリジンからのPOSTは拒否（CSRF）
+    // POSTs from another origin are rejected (CSRF)
     for origin in [Some("https://evil.example"), None] {
         let (status, _, _) = h
             .post_form(
@@ -353,7 +353,7 @@ async fn consent_requires_login_and_same_origin() {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{origin:?}");
     }
-    // 拒否するとクライアントに access_denied が返る
+    // Denying returns access_denied to the client
     let (status, headers, _) = h
         .post_form(
             "/authorize/decision",

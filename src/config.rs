@@ -1,4 +1,4 @@
-//! サーバーの設定。環境変数かコマンドライン引数で渡す。
+//! Server configuration, from environment variables or command-line arguments.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -8,13 +8,13 @@ use url::Url;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct ServeArgs {
-    /// 公開URL（例: https://mail.example.com）。パスキーが紐づくので後から変えにくい。
+    /// Public URL (e.g. https://mail.example.com). Passkeys are bound to it, so it is hard to change later.
     #[arg(long, env = "PUBLIC_URL")]
     pub public_url: Url,
-    /// データを置くディレクトリ（LUKSの暗号化ボリュームを想定）。
+    /// Data directory (expected to be on a LUKS-encrypted volume).
     #[arg(long, env = "DATA_DIR", default_value = "/data")]
     pub data_dir: PathBuf,
-    /// マスター鍵のファイル（Docker secret）。
+    /// Master key file (a Docker secret).
     #[arg(
         long,
         env = "MASTER_KEY_FILE",
@@ -23,16 +23,16 @@ pub struct ServeArgs {
     pub master_key_file: PathBuf,
     #[arg(long, env = "LISTEN", default_value = "0.0.0.0:8443")]
     pub listen: SocketAddr,
-    /// ACMEの連絡先メールアドレス。
+    /// Contact email for ACME.
     #[arg(long, env = "ACME_EMAIL")]
     pub acme_email: Option<String>,
-    /// Let's Encryptの本番環境を使う（既定はステージング）。
+    /// Use Let's Encrypt production (staging by default).
     #[arg(long, env = "ACME_PRODUCTION")]
     pub acme_production: bool,
-    /// TLSなしで待ち受ける。公開URLが localhost のときだけ使える（開発用）。
+    /// Listen without TLS. Only allowed when the public URL is localhost (development).
     #[arg(long)]
     pub no_tls: bool,
-    /// CIMD（クライアントメタデータ文書）を取りに行ってよいホスト。カンマ区切り。
+    /// Hosts that CIMD (client metadata documents) may be fetched from. Comma-separated.
     #[arg(
         long,
         env = "CIMD_ALLOWED_HOSTS",
@@ -40,24 +40,24 @@ pub struct ServeArgs {
         default_value = "claude.ai,claude.com"
     )]
     pub cimd_allowed_hosts: Vec<String>,
-    /// Outlook.com 連携用に Microsoft Entra で登録したアプリのクライアントID。
-    /// 未設定なら Outlook は使えない。
+    /// Client ID of the app registered in Microsoft Entra for Outlook.com.
+    /// Outlook is unavailable when unset.
     #[arg(long, env = "MS_CLIENT_ID")]
     pub ms_client_id: Option<String>,
-    /// そのアプリのクライアントシークレットを書いたファイル（Webアプリとして登録した場合）。
+    /// File holding that app's client secret (when registered as a web app).
     #[arg(long, env = "MS_CLIENT_SECRET_FILE")]
     pub ms_client_secret_file: Option<PathBuf>,
-    /// Microsoft のテナント。個人用アカウントは consumers。
+    /// Microsoft tenant. Personal accounts use consumers.
     #[arg(long, env = "MS_TENANT", default_value = "consumers")]
     pub ms_tenant: String,
 }
 
-/// 検証済みの設定。
+/// Validated configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// 末尾のスラッシュなし。OAuthの issuer にもなる。
+    /// No trailing slash. Also the OAuth issuer.
     pub issuer: String,
-    /// MCPのリソースURL（RFC 8707の resource）。
+    /// The MCP resource URL (RFC 8707 resource).
     pub resource: String,
     pub host: String,
     pub public_url: Url,
@@ -104,13 +104,13 @@ impl Config {
         })
     }
 
-    /// パスキーの RP ID（ポートを含まないホスト名）。
+    /// Passkey RP ID (host name without port).
     pub fn rp_id(&self) -> &str {
         self.public_url.host_str().unwrap_or_default()
     }
 
     pub fn session_cookie_name(&self) -> &'static str {
-        // __Host- 接頭辞は Secure・Path=/・Domainなしを強制する。
+        // The __Host- prefix enforces Secure, Path=/ and no Domain.
         if self.secure_cookies {
             "__Host-fumibako"
         } else {

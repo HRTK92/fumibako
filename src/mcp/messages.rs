@@ -1,8 +1,8 @@
-//! `list_messages` と `get_message` の中身。
+//! The implementation of `list_messages` and `get_message`.
 //!
-//! アカウントは必ず呼び出し元の利用者のものに絞ってから読む（`mail_account` も
-//! `list_mail_accounts` も利用者IDで絞る）。メッセージIDに入っているアカウントIDも、
-//! 利用者のものでなければ「見つからない」と同じ扱いにする。
+//! Accounts are always narrowed to the caller's own before anything is read (`mail_account` and
+//! `list_mail_accounts` both filter by user ID). An account ID inside a message ID that belongs to
+//! someone else is treated the same as "not found".
 
 use futures::future::join_all;
 
@@ -17,7 +17,7 @@ pub const DEFAULT_MAX_CHARS: u32 = 20_000;
 pub const MAX_MAX_CHARS: u32 = 100_000;
 const DEFAULT_FOLDER: &str = "INBOX";
 
-/// サービスの指定。
+/// Which service.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Service {
@@ -140,7 +140,7 @@ pub struct Attachment {
     pub size: usize,
 }
 
-/// メッセージID。フォルダ名には `:` が入りうるので最後に置く。
+/// A message ID. The folder goes last because folder names may contain `:`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageRef {
     pub account_id: String,
@@ -175,7 +175,7 @@ impl MessageRef {
     }
 }
 
-/// IMAPのコマンドに入るので、制御文字と長すぎる名前は断る。
+/// Folder names end up in IMAP commands, so reject control characters and overlong names.
 fn check_folder(folder: &str) -> Result<(), String> {
     if folder.is_empty() || folder.len() > 255 || folder.chars().any(char::is_control) {
         return Err("invalid folder name".into());
@@ -277,7 +277,7 @@ pub async fn list_messages(
     })
 }
 
-/// 1アカウント分。失敗は文字列にして、ほかのアカウントの結果は返す。
+/// One account. Failures become a string so the other accounts' results are still returned.
 async fn read_account(
     state: &AppState,
     user_id: &str,

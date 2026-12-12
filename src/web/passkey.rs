@@ -1,7 +1,7 @@
-//! パスキーの登録とログイン。ブラウザの static/webauthn.js から JSON で呼ぶ。
+//! Passkey registration and login, called as JSON from the browser's static/webauthn.js.
 //!
-//! ログインはユーザー名を入れずに行えるよう、登録時に端末へ保存される（discoverable）
-//! パスキーを求める。
+//! Registration requires a discoverable passkey (stored on the device) so that login works
+//! without a user name.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -38,7 +38,7 @@ async fn login_start(State(state): State<Shared>, ClientIp(ip): ClientIp) -> Res
     }
     match state.webauthn.start_discoverable_authentication() {
         Ok((mut options, auth)) => {
-            // ライブラリは条件付きUI（自動入力）を指定するが、ボタンから開く通常の画面にする。
+            // The library asks for conditional UI (autofill); use the normal dialog opened by a button instead.
             options.mediation = None;
             let id = state.ceremonies.insert(Ceremony::Login(auth));
             Json(json!({ "ceremony": id, "options": options })).into_response()
@@ -99,7 +99,7 @@ async fn login_finish(
                 return failed();
             }
         };
-    // 署名カウンタなどを更新し、最終利用日時を記録する。
+    // Update the signature counter and record when the passkey was last used.
     passkey.update_credential(&result);
     if let Err(e) = state.store.update_passkey(&user_id, &passkey) {
         tracing::warn!(error = %e, "updating passkey");
@@ -124,7 +124,7 @@ async fn login_finish(
 
 #[derive(Deserialize)]
 struct RegisterStart {
-    /// 招待または復旧のトークン。ログイン中に追加するときは不要。
+    /// Invite or recovery token. Not needed when adding a passkey while signed in.
     invite: Option<String>,
     label: Option<String>,
 }
@@ -208,7 +208,7 @@ async fn register_start(
             );
         }
     };
-    // ユーザー名なしのログインに必要なので、端末に保存されるパスキーを必須にする。
+    // Login without a user name needs passkeys stored on the device, so require them.
     if let Some(sel) = options.public_key.authenticator_selection.as_mut() {
         sel.resident_key = Some(ResidentKeyRequirement::Required);
         sel.require_resident_key = true;
@@ -268,14 +268,14 @@ async fn register_finish(
 
     match &invite {
         Some(tok) => {
-            // 招待はここで1回だけ消費する。並行して使われたら片方は失敗する。
+            // The invite is used up here, once. If used concurrently, one of them fails.
             match state.store.consume_invite(tok) {
                 Ok(Some(_)) => {}
                 _ => return api_error(StatusCode::BAD_REQUEST, "この招待リンクは使えません。"),
             }
         }
         None => {
-            // 追加登録はログイン中の本人だけ。
+            // Only the signed-in user can add a passkey.
             if current_user(&state, &headers).map(|u| u.id) != Some(user_id.clone()) {
                 return api_error(StatusCode::UNAUTHORIZED, "ログインしてください。");
             }

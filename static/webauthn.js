@@ -1,4 +1,4 @@
-// パスキーの登録とログイン。サーバーとの値の受け渡しは base64url。
+// Passkey registration and login. Values exchanged with the server are base64url.
 (() => {
   "use strict";
 

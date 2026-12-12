@@ -1,4 +1,4 @@
-//! SMTP送信。465番は接続直後からTLS、587番はSTARTTLSを必須にする。
+//! Sending with SMTP. Port 465 is TLS from the start; port 587 requires STARTTLS.
 
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ pub fn transport(
     creds: &Credentials,
 ) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
     let builder = match security {
-        // starttls_relay は STARTTLS を必須にする（opportunistic ではない）。
+        // starttls_relay requires STARTTLS (not opportunistic).
         SmtpSecurity::StartTls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
         SmtpSecurity::ImplicitTls => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
     }
@@ -41,7 +41,7 @@ pub fn transport(
         .build())
 }
 
-/// 接続と認証だけを確かめる。メールは送らない。
+/// Only checks connecting and authenticating. Sends nothing.
 pub async fn check(transport: &AsyncSmtpTransport<Tokio1Executor>) -> Result<()> {
     let ok = transport
         .test_connection()
@@ -51,7 +51,7 @@ pub async fn check(transport: &AsyncSmtpTransport<Tokio1Executor>) -> Result<()>
     Ok(())
 }
 
-/// 接続確認用のテキストメールを1通送る。
+/// Sends one plain-text test message.
 pub async fn send_test(
     transport: &AsyncSmtpTransport<Tokio1Executor>,
     from: &str,
