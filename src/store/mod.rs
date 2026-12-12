@@ -12,7 +12,7 @@ mod settings;
 mod users;
 mod writes;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 
 use crate::auth::token::now;
@@ -173,6 +173,32 @@ impl Store {
     pub(super) fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic in another thread doesn't break the connection itself, so keep using it.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Writes a consistent copy of the database to `path`, which must not exist yet. Safe while
+    /// the server is running. The body cache and the search index are left out: both are
+    /// rebuilt from the mail servers.
+    pub fn backup_to(&self, path: &Path) -> Result<()> {
+        if path.exists() {
+            bail!("{} already exists", path.display());
+        }
+        let target = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("the backup path must be UTF-8"))?;
+        self.conn()
+            .execute("VACUUM INTO ?1", [target])
+            .context("writing the backup")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let check: String =
+            Connection::open(path)?.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if check != "ok" {
+            bail!("the backup failed its integrity check: {check}");
+        }
+        Ok(())
     }
 
     /// Deletes expired rows. Called periodically.

@@ -160,13 +160,16 @@ pub fn router(state: Shared) -> Router {
                 .with_max_request_body_bytes(256 * 1024),
         )
     };
-    let mcp_routes =
-        Router::new()
-            .route_service("/mcp", mcp_service)
-            .layer(middleware::from_fn_with_state(
-                state.clone(),
-                oauth::require_bearer,
-            ));
+    let mcp_routes = Router::new()
+        .route_service("/mcp", mcp_service)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            oauth::require_bearer,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            mcp_ip_allowlist,
+        ));
 
     Router::new()
         .merge(oauth::routes())
@@ -179,6 +182,21 @@ pub fn router(state: Shared) -> Router {
             browser_post_origin_check,
         ))
         .layer(middleware::from_fn_with_state(state, security_headers))
+}
+
+/// With MCP_ALLOWED_IPS set, /mcp refuses other source addresses before looking at the token.
+async fn mcp_ip_allowlist(
+    State(state): State<Shared>,
+    ClientIp(ip): ClientIp,
+    req: Request,
+    next: Next,
+) -> Response {
+    let allowed = &state.config.mcp_allowed_ips;
+    if !allowed.is_empty() && !allowed.iter().any(|n| n.contains(ip)) {
+        tracing::info!(%ip, "/mcp request from an address not in MCP_ALLOWED_IPS");
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    next.run(req).await
 }
 
 /// Browser POSTs are accepted only from our own origin (CSRF protection).
@@ -254,11 +272,24 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientIp {
 }
 
 pub async fn serve(args: ServeArgs) -> Result<()> {
-    let config = Config::new(
+    let mut config = Config::new(
         &args.public_url,
         args.no_tls,
         args.cimd_allowed_hosts.clone(),
     )?;
+    config.mcp_allowed_ips = args
+        .mcp_allowed_ips
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.parse())
+        .collect::<Result<_>>()
+        .context("MCP_ALLOWED_IPS")?;
+    if !config.mcp_allowed_ips.is_empty() {
+        tracing::info!(
+            ranges = config.mcp_allowed_ips.len(),
+            "/mcp limited to MCP_ALLOWED_IPS"
+        );
+    }
     std::fs::create_dir_all(&args.data_dir)
         .with_context(|| format!("creating {}", args.data_dir.display()))?;
     let store = Store::open(&args.data_dir.join("fumibako.db"))?;

@@ -12,6 +12,8 @@ services:
       # Outlook.com (an app registered in Microsoft Entra). Remove if unused
       # MS_CLIENT_ID: 00000000-0000-0000-0000-000000000000
       # MS_CLIENT_SECRET_FILE: /run/secrets/ms_client_secret
+      # Optional: accept /mcp only from these CIDR ranges (e.g. Anthropic's outbound IPs)
+      # MCP_ALLOWED_IPS: 192.0.2.0/24,2001:db8::/32
     user: "65532:65532"
     read_only: true
     cap_drop: [ALL]

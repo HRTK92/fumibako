@@ -50,6 +50,17 @@ enum Command {
         #[arg(long, default_value_t = 24)]
         hours: i64,
     },
+    /// Writes a consistent copy of the database (users, passkeys, encrypted mail credentials,
+    /// connected clients, audit log) while the server runs. The body cache and the search index
+    /// are not included; they are rebuilt from the mail servers. The master key is needed to
+    /// read the backup, so keep it somewhere else.
+    Backup {
+        #[arg(long, env = "DATA_DIR", default_value = "/data")]
+        data_dir: PathBuf,
+        /// Output file; must not exist.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Deletes a user. Their mail account credentials, passkeys and connected clients go too.
     DeleteUser {
         #[command(flatten)]
@@ -192,6 +203,15 @@ async fn main() -> Result<()> {
                 std::fs::remove_dir_all(&index_dir)?;
             }
             eprintln!("deleted user {user}");
+            Ok(())
+        }
+        Command::Backup { data_dir, out } => {
+            let db = data_dir.join("fumibako.db");
+            if !db.exists() {
+                bail!("{} not found", db.display());
+            }
+            fumibako::store::Store::open(&db)?.backup_to(&out)?;
+            eprintln!("wrote {}", out.display());
             Ok(())
         }
         Command::Users { admin } => {

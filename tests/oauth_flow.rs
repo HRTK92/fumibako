@@ -403,3 +403,49 @@ async fn pages_send_security_headers() {
     let (status, _, _) = h.get("/invite/not-a-real-token", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn mcp_ip_allowlist() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use std::net::SocketAddr;
+
+    let t = TestApp::with(|s| {
+        s.config.mcp_allowed_ips = vec!["160.79.104.0/23".parse().unwrap()];
+    });
+    t.user("alice", "Alice");
+    let token = t.access_token("alice");
+    let call = |from: &str| {
+        let mut req = Request::post("/mcp")
+            .header(header::HOST, common::HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(from.parse::<SocketAddr>().unwrap()));
+        req
+    };
+    assert_eq!(
+        t.send(call("160.79.105.9:5000")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        t.send(call("203.0.113.5:5000")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    // Web pages are not limited
+    let mut req = Request::get("/login")
+        .header(header::HOST, common::HOST)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(
+        "203.0.113.5:5000".parse::<SocketAddr>().unwrap(),
+    ));
+    assert_eq!(t.send(req).await.status, StatusCode::OK);
+}
