@@ -21,7 +21,7 @@ pub use mail::MailAccount;
 pub use oauth::{AccessContext, AuthCode, GrantInfo, IssuedTokens, RedeemError};
 pub use settings::{SyncStatus, UserSettings};
 pub use users::{Invite, PasskeyInfo, User};
-pub use writes::{Approval, ApprovalStatus, AuditEntry, StoredDraft};
+pub use writes::{AuditEntry, StoredDraft};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -114,18 +114,6 @@ CREATE TABLE IF NOT EXISTS drafts (
     sent_at       INTEGER
 );
 CREATE INDEX IF NOT EXISTS drafts_user ON drafts(user_id);
-CREATE TABLE IF NOT EXISTS approvals (
-    id            TEXT PRIMARY KEY,
-    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    kind          TEXT NOT NULL,
-    blob          BLOB NOT NULL,
-    created_at    INTEGER NOT NULL,
-    expires_at    INTEGER NOT NULL,
-    status        TEXT NOT NULL,
-    decided_at    INTEGER,
-    result        TEXT
-);
-CREATE INDEX IF NOT EXISTS approvals_user ON approvals(user_id);
 CREATE TABLE IF NOT EXISTS audit_log (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -211,7 +199,6 @@ impl Store {
              DELETE FROM refresh_tokens WHERE expires_at <= {t};
              DELETE FROM invites WHERE expires_at <= {t};
              DELETE FROM drafts WHERE expires_at <= {t};
-             DELETE FROM approvals WHERE expires_at <= {t} - 86400;
              DELETE FROM audit_log WHERE at <= {t} - 31536000;
              PRAGMA wal_checkpoint(TRUNCATE);"
         ))?;

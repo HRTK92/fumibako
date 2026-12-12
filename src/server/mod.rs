@@ -53,12 +53,6 @@ pub struct PendingAuthorization {
 #[derive(Clone)]
 pub enum Ceremony {
     Login(DiscoverableAuthentication),
-    /// A passkey check for one approval, by one signed-in user.
-    Approval {
-        auth: DiscoverableAuthentication,
-        user_id: String,
-        approval_id: String,
-    },
     Register {
         reg: PasskeyRegistration,
         user_id: Uuid,

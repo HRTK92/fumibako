@@ -74,37 +74,6 @@
     }));
   }
 
-  const credentialJson = (cred) => {
-    const r = cred.response;
-    return {
-      id: cred.id,
-      rawId: bufToB64url(cred.rawId),
-      type: cred.type,
-      extensions: {},
-      response: {
-        authenticatorData: bufToB64url(r.authenticatorData),
-        clientDataJSON: bufToB64url(r.clientDataJSON),
-        signature: bufToB64url(r.signature),
-        userHandle: r.userHandle ? bufToB64url(r.userHandle) : null,
-      },
-    };
-  };
-
-  const approveButton = document.getElementById("approve");
-  if (approveButton) {
-    approveButton.addEventListener("click", () => run(approveButton, async () => {
-      const base = "/approvals/" + encodeURIComponent(approveButton.dataset.approval);
-      const start = await post(base + "/start", {});
-      const pk = start.options.publicKey;
-      pk.challenge = b64urlToBuf(pk.challenge);
-      (pk.allowCredentials || []).forEach((c) => { c.id = b64urlToBuf(c.id); });
-      const cred = await navigator.credentials.get({ publicKey: pk });
-      const done = await post(base + "/finish", { ceremony: start.ceremony, credential: credentialJson(cred) });
-      show(done.message, !done.ok);
-      setTimeout(() => location.reload(), 1500);
-    }));
-  }
-
   const registerButton = document.getElementById("register");
   if (registerButton) {
     registerButton.addEventListener("click", () => run(registerButton, async () => {

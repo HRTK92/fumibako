@@ -21,7 +21,7 @@ use crate::server::{ACCESS_TTL, CODE_TTL, ClientIp, PendingAuthorization, REFRES
 use crate::store::{IssuedTokens, RedeemError};
 use crate::web;
 
-/// The only scope. Reads and writes are told apart by per-tool approval.
+/// The only scope. Reads and writes are told apart by Claude's per-tool approval.
 pub const SCOPE: &str = "mail";
 
 pub fn routes() -> Router<Shared> {

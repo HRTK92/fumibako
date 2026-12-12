@@ -1,6 +1,6 @@
-//! Drafts, actions waiting for passkey approval, and the audit log.
+//! Drafts and the audit log.
 //!
-//! Draft and approval contents arrive already encrypted. The audit log records the action and the
+//! Draft contents arrive already encrypted. The audit log records the action and the
 //! number of messages, never message contents.
 
 use anyhow::Result;
@@ -19,57 +19,6 @@ pub struct StoredDraft {
     pub sent_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalStatus {
-    Pending,
-    /// Approved and being carried out.
-    Running,
-    Done,
-    Failed,
-    Rejected,
-}
-
-impl ApprovalStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Done => "done",
-            Self::Failed => "failed",
-            Self::Rejected => "rejected",
-        }
-    }
-
-    fn parse(s: &str) -> Self {
-        match s {
-            "pending" => Self::Pending,
-            "running" => Self::Running,
-            "done" => Self::Done,
-            "rejected" => Self::Rejected,
-            _ => Self::Failed,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Approval {
-    pub id: String,
-    pub user_id: String,
-    pub kind: String,
-    pub blob: Vec<u8>,
-    pub created_at: i64,
-    pub expires_at: i64,
-    pub status: ApprovalStatus,
-    pub result: Option<String>,
-}
-
-impl Approval {
-    /// Pending and not expired.
-    pub fn is_open(&self) -> bool {
-        self.status == ApprovalStatus::Pending && self.expires_at > now()
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct AuditEntry {
     pub at: i64,
@@ -78,21 +27,6 @@ pub struct AuditEntry {
     pub count: i64,
     pub outcome: String,
     pub detail: Option<String>,
-}
-
-const APPROVAL_COLUMNS: &str = "id, user_id, kind, blob, created_at, expires_at, status, result";
-
-fn approval_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Approval> {
-    Ok(Approval {
-        id: r.get(0)?,
-        user_id: r.get(1)?,
-        kind: r.get(2)?,
-        blob: r.get(3)?,
-        created_at: r.get(4)?,
-        expires_at: r.get(5)?,
-        status: ApprovalStatus::parse(&r.get::<_, String>(6)?),
-        result: r.get(7)?,
-    })
 }
 
 impl Store {
@@ -156,80 +90,6 @@ impl Store {
         Ok(())
     }
 
-    // ---- Approvals ----
-
-    pub fn create_approval(
-        &self,
-        user_id: &str,
-        kind: &str,
-        ttl_secs: i64,
-        encrypt: impl FnOnce(&str) -> Result<Vec<u8>>,
-    ) -> Result<String> {
-        let id = crate::auth::token::generate();
-        let blob = encrypt(&id)?;
-        let t = now();
-        self.conn().execute(
-            "INSERT INTO approvals (id, user_id, kind, blob, created_at, expires_at, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')",
-            params![id, user_id, kind, blob, t, t + ttl_secs],
-        )?;
-        Ok(id)
-    }
-
-    /// The user's own approval. None for anyone else's ID.
-    pub fn approval(&self, user_id: &str, id: &str) -> Result<Option<Approval>> {
-        Ok(self
-            .conn()
-            .query_row(
-                &format!("SELECT {APPROVAL_COLUMNS} FROM approvals WHERE id = ?1 AND user_id = ?2"),
-                params![id, user_id],
-                approval_row,
-            )
-            .optional()?)
-    }
-
-    pub fn open_approvals(&self, user_id: &str) -> Result<Vec<Approval>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {APPROVAL_COLUMNS} FROM approvals
-             WHERE user_id = ?1 AND status = 'pending' AND expires_at > ?2
-             ORDER BY created_at DESC"
-        ))?;
-        let rows = stmt.query_map(params![user_id, now()], approval_row)?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Moves a pending, unexpired approval to running. Only one caller can win.
-    pub fn claim_approval(&self, user_id: &str, id: &str) -> Result<bool> {
-        Ok(self.conn().execute(
-            "UPDATE approvals SET status = 'running', decided_at = ?3
-             WHERE id = ?1 AND user_id = ?2 AND status = 'pending' AND expires_at > ?3",
-            params![id, user_id, now()],
-        )? == 1)
-    }
-
-    pub fn finish_approval(
-        &self,
-        user_id: &str,
-        id: &str,
-        status: ApprovalStatus,
-        result: &str,
-    ) -> Result<()> {
-        self.conn().execute(
-            "UPDATE approvals SET status = ?3, result = ?4 WHERE id = ?1 AND user_id = ?2",
-            params![id, user_id, status.as_str(), result],
-        )?;
-        Ok(())
-    }
-
-    pub fn reject_approval(&self, user_id: &str, id: &str) -> Result<bool> {
-        Ok(self.conn().execute(
-            "UPDATE approvals SET status = 'rejected', decided_at = ?3
-             WHERE id = ?1 AND user_id = ?2 AND status = 'pending'",
-            params![id, user_id, now()],
-        )? == 1)
-    }
-
     // ---- Audit log ----
 
     pub fn audit(
@@ -289,35 +149,6 @@ mod tests {
             s.create_user(u, u, b"w").unwrap();
         }
         s
-    }
-
-    #[test]
-    fn approval_is_claimed_once_and_only_by_owner() {
-        let s = store();
-        let id = s
-            .create_approval("u1", "send", 600, |_| Ok(vec![1]))
-            .unwrap();
-        assert!(s.approval("u2", &id).unwrap().is_none());
-        assert!(!s.claim_approval("u2", &id).unwrap());
-        assert!(s.claim_approval("u1", &id).unwrap());
-        assert!(!s.claim_approval("u1", &id).unwrap());
-        assert!(!s.reject_approval("u1", &id).unwrap());
-        s.finish_approval("u1", &id, ApprovalStatus::Done, "sent")
-            .unwrap();
-        assert_eq!(
-            s.approval("u1", &id).unwrap().unwrap().status,
-            ApprovalStatus::Done
-        );
-    }
-
-    #[test]
-    fn expired_approval_cannot_be_claimed() {
-        let s = store();
-        let id = s
-            .create_approval("u1", "delete", -1, |_| Ok(vec![1]))
-            .unwrap();
-        assert!(!s.claim_approval("u1", &id).unwrap());
-        assert!(s.open_approvals("u1").unwrap().is_empty());
     }
 
     #[test]

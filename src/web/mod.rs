@@ -3,10 +3,8 @@
 //! - `pages`: account page, login page, invites
 //! - `passkey`: passkey registration and login (JSON API called from the browser)
 //! - `accounts`: adding and deleting mail accounts, connecting Outlook.com
-//! - `approvals`: reviewing and approving frozen actions with a passkey
 
 pub mod accounts;
-mod approvals;
 mod pages;
 mod passkey;
 
@@ -23,7 +21,6 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .merge(pages::routes())
         .merge(passkey::routes())
-        .merge(approvals::routes())
         .route("/static/app.css", get(css))
         .route("/static/webauthn.js", get(js))
 }

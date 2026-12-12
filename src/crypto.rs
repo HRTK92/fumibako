@@ -173,11 +173,6 @@ pub mod aad {
         Context::new("draft", &[user_id.as_bytes(), draft_id.as_bytes()])
     }
 
-    /// The frozen content of an action waiting for passkey approval.
-    pub fn approval(user_id: &str, approval_id: &str) -> Context {
-        Context::new("approval", &[user_id.as_bytes(), approval_id.as_bytes()])
-    }
-
     /// Body cache, bound to the same tuple as its key (user, account, folder, UIDVALIDITY, UID).
     pub fn body_cache(
         user_id: &str,

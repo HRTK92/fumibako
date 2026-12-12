@@ -3,15 +3,6 @@
 {% block content %}
 <h1>{{ user_name }} さん</h1>
 
-{% if !approvals.is_empty() %}
-<section class="notice">
-<h2>承認待ち</h2>
-<ul>
-{% for a in approvals %}<li><a href="/approvals/{{ a.id }}">{{ a.kind }}</a>（{{ a.created }}）</li>{% endfor %}
-</ul>
-</section>
-{% endif %}
-
 <section>
 <h2>メールアカウント</h2>
 {% if accounts.is_empty() %}

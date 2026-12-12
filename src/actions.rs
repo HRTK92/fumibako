@@ -1,19 +1,11 @@
-//! Write actions and the rules that guard them.
+//! Write actions and the limits that guard them.
 //!
-//! | Action | Guard |
-//! | --- | --- |
-//! | Create a draft | none |
-//! | Send to people the user has corresponded with | Claude's own tool approval, plus hourly and daily caps |
-//! | Send to anyone new, or past a cap | passkey approval on the web page |
-//! | Move a few messages to the trash | per-call and daily caps |
-//! | Trash many at once, or delete permanently | passkey approval on the web page |
-//!
-//! An action waiting for approval is frozen: its content is encrypted into the approval row and
-//! carried out exactly as shown, only once, and only within 10 minutes. The audit log records the
-//! action and how many messages it touched, never their content.
+//! Every action runs as soon as it is called; Claude's own tool approval is the check. The
+//! limits below stop a runaway loop (or instructions injected through received mail) from doing
+//! much damage. The audit log records the action and how many messages it touched, never their
+//! content.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use mail_builder::MessageBuilder;
 use serde::{Deserialize, Serialize};
@@ -26,21 +18,18 @@ use crate::mail::provider::Provider;
 use crate::mail::writer::Special;
 use crate::mcp::messages::{MessageRef, internal, load_message};
 use crate::server::AppState;
-use crate::store::{Approval, ApprovalStatus, MailAccount};
+use crate::store::MailAccount;
 
 pub const DRAFT_TTL_SECS: i64 = 7 * 86_400;
-pub const APPROVAL_TTL_SECS: i64 = 10 * 60;
 pub const MAX_RECIPIENTS: usize = 20;
 pub const MAX_SUBJECT_CHARS: usize = 500;
 pub const MAX_BODY_CHARS: usize = 100_000;
 pub const SENDS_PER_HOUR: i64 = 10;
 pub const SENDS_PER_DAY: i64 = 50;
-/// Trashing more than this many messages in one call needs approval.
-pub const TRASH_WITHOUT_APPROVAL: usize = 10;
 pub const TRASH_PER_DAY: i64 = 200;
 pub const MAX_MESSAGES_PER_CALL: usize = 100;
 
-/// The content of a draft. Frozen once stored.
+/// The content of a draft. Fixed once stored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DraftContent {
     pub from: String,
@@ -99,71 +88,6 @@ impl DraftContent {
     }
 }
 
-/// A message an approval acts on, with what the page shows about it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Target {
-    pub id: String,
-    pub account: String,
-    pub subject: Option<String>,
-    pub from: Option<String>,
-}
-
-/// What an approval will do. Stored encrypted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Pending {
-    Send {
-        draft_id: String,
-        account_id: String,
-        content: Box<DraftContent>,
-        reasons: Vec<String>,
-    },
-    Trash {
-        targets: Vec<Target>,
-    },
-    Delete {
-        targets: Vec<Target>,
-    },
-}
-
-impl Pending {
-    fn kind(&self) -> &'static str {
-        match self {
-            Pending::Send { .. } => "send",
-            Pending::Trash { .. } => "trash",
-            Pending::Delete { .. } => "delete",
-        }
-    }
-}
-
-fn approval_url(state: &AppState, id: &str) -> String {
-    format!("{}/approvals/{id}", state.config.issuer)
-}
-
-fn create_approval(state: &AppState, user_id: &str, pending: &Pending) -> Result<String, String> {
-    let dek = data_key(&state.store, &state.master, user_id).map_err(internal)?;
-    state
-        .store
-        .create_approval(user_id, pending.kind(), APPROVAL_TTL_SECS, |id| {
-            let plain = zeroize::Zeroizing::new(serde_json::to_vec(pending)?);
-            dek.seal(&aad::approval(user_id, id), &plain)
-                .map_err(|e| anyhow::anyhow!("encrypting approval: {e}"))
-        })
-        .map_err(internal)
-}
-
-/// Decrypts an approval's frozen content.
-pub fn read_approval(state: &AppState, approval: &Approval) -> Result<Pending, String> {
-    let dek = data_key(&state.store, &state.master, &approval.user_id).map_err(internal)?;
-    let plain = dek
-        .open(
-            &aad::approval(&approval.user_id, &approval.id),
-            &approval.blob,
-        )
-        .map_err(internal)?;
-    serde_json::from_slice(&plain).map_err(internal)
-}
-
 // ---- Drafts ----
 
 #[derive(Debug, Clone, Default)]
@@ -182,7 +106,7 @@ pub struct NewDraft {
 pub struct CreatedDraft {
     pub draft_id: String,
     pub content: DraftContent,
-    /// Recipients the user has never corresponded with; sending to them needs approval.
+    /// Recipients the user has never written to (for Claude to confirm with the user).
     pub new_recipients: Vec<String>,
     pub saved_to_drafts_folder: bool,
 }
@@ -385,28 +309,15 @@ fn load_draft(
 
 // ---- Sending ----
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum SendOutcome {
-    Sent { recipients: Vec<String> },
-    ApprovalRequired { url: String, reasons: Vec<String> },
-}
-
+/// Sends a draft right away and returns its recipients.
 pub async fn send_draft(
     state: &AppState,
     user_id: &str,
     draft_id: &str,
-) -> Result<SendOutcome, String> {
+) -> Result<Vec<String>, String> {
     let (stored, content) = load_draft(state, user_id, draft_id)?;
     if stored.sent_at.is_some() {
         return Err("this draft has already been sent".into());
-    }
-    let mut reasons = Vec::new();
-    let unknown = unknown_recipients(state, user_id, &content.recipients())?;
-    if !unknown.is_empty() {
-        reasons.push(format!(
-            "first message to {} (no earlier mail with them)",
-            unknown.join(", ")
-        ));
     }
     let t = now();
     let hour = state
@@ -418,39 +329,16 @@ pub async fn send_draft(
         .audit_count_since(user_id, "send", t - 86_400)
         .map_err(internal)?;
     if hour >= SENDS_PER_HOUR {
-        reasons.push(format!(
-            "more than {SENDS_PER_HOUR} messages sent in the last hour"
+        return Err(format!(
+            "not sent: {SENDS_PER_HOUR} messages were already sent in the last hour; try again later"
         ));
     }
     if day >= SENDS_PER_DAY {
-        reasons.push(format!("more than {SENDS_PER_DAY} messages sent today"));
+        return Err(format!(
+            "not sent: {SENDS_PER_DAY} messages were already sent today; try again tomorrow"
+        ));
     }
-    if reasons.is_empty() {
-        let recipients = send_now(state, user_id, &stored.id, &stored.account_id, &content).await?;
-        return Ok(SendOutcome::Sent { recipients });
-    }
-    let pending = Pending::Send {
-        draft_id: stored.id.clone(),
-        account_id: stored.account_id.clone(),
-        content: Box::new(content),
-        reasons: reasons.clone(),
-    };
-    let id = create_approval(state, user_id, &pending)?;
-    state
-        .store
-        .audit(
-            user_id,
-            "send",
-            Some(&stored.account_id),
-            1,
-            "approval-requested",
-            None,
-        )
-        .map_err(internal)?;
-    Ok(SendOutcome::ApprovalRequired {
-        url: approval_url(state, &id),
-        reasons,
-    })
+    send_now(state, user_id, &stored.id, &stored.account_id, &content).await
 }
 
 async fn send_now(
@@ -528,17 +416,11 @@ async fn send_now(
 
 // ---- Trash and delete ----
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum BulkOutcome {
-    Done {
-        count: usize,
-        missing: usize,
-    },
-    ApprovalRequired {
-        url: String,
-        count: usize,
-        reasons: Vec<String>,
-    },
+/// How many messages were removed, and how many no longer existed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Removed {
+    pub count: usize,
+    pub missing: usize,
 }
 
 /// Parses ids and checks every account belongs to the user. Duplicates are dropped.
@@ -546,7 +428,7 @@ fn parse_targets(
     state: &AppState,
     user_id: &str,
     ids: &[String],
-) -> Result<Vec<(MessageRef, MailAccount)>, String> {
+) -> Result<Vec<MessageRef>, String> {
     if ids.is_empty() {
         return Err("give at least one message id".into());
     }
@@ -558,96 +440,48 @@ fn parse_targets(
     let mut out = Vec::new();
     for id in ids {
         let r = MessageRef::parse(id).ok_or_else(|| format!("invalid message id {id:?}"))?;
-        let account = accounts
-            .iter()
-            .find(|a| a.id == r.account_id)
-            .ok_or(crate::mcp::messages::NOT_FOUND)?;
+        if !accounts.iter().any(|a| a.id == r.account_id) {
+            return Err(crate::mcp::messages::NOT_FOUND.into());
+        }
         if seen.insert(r.encode()) {
-            out.push((r, account.clone()));
+            out.push(r);
         }
     }
     Ok(out)
 }
 
-fn describe(state: &AppState, user_id: &str, targets: &[(MessageRef, MailAccount)]) -> Vec<Target> {
-    let index = state.search.user(user_id).ok();
-    targets
-        .iter()
-        .map(|(r, a)| {
-            let hit = index
-                .as_ref()
-                .and_then(|i| {
-                    i.lookup(&r.account_id, &r.folder, r.uid_validity, r.uid)
-                        .ok()
-                })
-                .flatten();
-            Target {
-                id: r.encode(),
-                account: a.email.clone(),
-                subject: hit.as_ref().and_then(|h| h.subject.clone()),
-                from: hit.and_then(|h| h.from),
-            }
-        })
-        .collect()
-}
-
-pub async fn trash(state: &AppState, user_id: &str, ids: &[String]) -> Result<BulkOutcome, String> {
+pub async fn trash(state: &AppState, user_id: &str, ids: &[String]) -> Result<Removed, String> {
     let targets = parse_targets(state, user_id, ids)?;
     let today = state
         .store
         .audit_count_since(user_id, "trash", now() - 86_400)
         .map_err(internal)?;
-    let mut reasons = Vec::new();
-    if targets.len() > TRASH_WITHOUT_APPROVAL {
-        reasons.push(format!(
-            "more than {TRASH_WITHOUT_APPROVAL} messages at once"
+    if today + targets.len() as i64 > TRASH_PER_DAY {
+        return Err(format!(
+            "not moved: at most {TRASH_PER_DAY} messages can be trashed per day ({today} so far)"
         ));
     }
-    if today + targets.len() as i64 > TRASH_PER_DAY {
-        reasons.push(format!("more than {TRASH_PER_DAY} messages trashed today"));
-    }
-    if reasons.is_empty() {
-        let refs: Vec<MessageRef> = targets.into_iter().map(|(r, _)| r).collect();
-        let (count, missing) = remove_messages(state, user_id, &refs, false).await?;
-        return Ok(BulkOutcome::Done { count, missing });
-    }
-    let pending = Pending::Trash {
-        targets: describe(state, user_id, &targets),
-    };
-    let id = create_approval(state, user_id, &pending)?;
-    Ok(BulkOutcome::ApprovalRequired {
-        url: approval_url(state, &id),
-        count: targets.len(),
-        reasons,
-    })
+    remove_messages(state, user_id, &targets, false).await
 }
 
-/// Always needs approval.
+/// Deletes for good. Cannot be undone.
 pub async fn delete_permanently(
     state: &AppState,
     user_id: &str,
     ids: &[String],
-) -> Result<BulkOutcome, String> {
+) -> Result<Removed, String> {
     let targets = parse_targets(state, user_id, ids)?;
-    let pending = Pending::Delete {
-        targets: describe(state, user_id, &targets),
-    };
-    let id = create_approval(state, user_id, &pending)?;
-    Ok(BulkOutcome::ApprovalRequired {
-        url: approval_url(state, &id),
-        count: targets.len(),
-        reasons: vec!["permanent deletion can't be undone".into()],
-    })
+    remove_messages(state, user_id, &targets, true).await
 }
 
 /// Trashes (or, with `permanent`, expunges) messages, then drops them from the index and the
-/// caches. Returns (done, missing).
+/// caches.
 async fn remove_messages(
     state: &AppState,
     user_id: &str,
     refs: &[MessageRef],
     permanent: bool,
-) -> Result<(usize, usize), String> {
+) -> Result<Removed, String> {
     let action = if permanent { "delete" } else { "trash" };
     let mut groups: BTreeMap<(String, String, u32), Vec<u32>> = BTreeMap::new();
     for r in refs {
@@ -659,16 +493,6 @@ async fn remove_messages(
     let index = state.search.user(user_id).map_err(internal)?;
     let (mut done, mut missing) = (0, 0);
     for ((account_id, folder, uid_validity), uids) in groups {
-        // The approval may be older than an account removal.
-        if state
-            .store
-            .mail_account(user_id, &account_id)
-            .map_err(internal)?
-            .is_none()
-        {
-            missing += uids.len();
-            continue;
-        }
         let (provider, creds) = state
             .accounts()
             .credentials(user_id, &account_id)
@@ -736,81 +560,10 @@ async fn remove_messages(
         done += removed.len();
         missing += uids.len() - removed.len();
     }
-    Ok((done, missing))
-}
-
-// ---- Approvals ----
-
-/// Carries out an approved action. Only the owner, only once, only before it expires.
-pub async fn execute_approval(
-    state: &Arc<AppState>,
-    user_id: &str,
-    approval_id: &str,
-) -> Result<String, String> {
-    let approval = state
-        .store
-        .approval(user_id, approval_id)
-        .map_err(internal)?
-        .ok_or("approval not found")?;
-    let pending = read_approval(state, &approval)?;
-    if !state
-        .store
-        .claim_approval(user_id, approval_id)
-        .map_err(internal)?
-    {
-        return Err("this request has expired or was already handled".into());
-    }
-    let result = match &pending {
-        Pending::Send {
-            draft_id,
-            account_id,
-            content,
-            ..
-        } => send_now(state, user_id, draft_id, account_id, content)
-            .await
-            .map(|r| format!("Sent to {}.", r.join(", "))),
-        Pending::Trash { targets } | Pending::Delete { targets } => {
-            let permanent = matches!(pending, Pending::Delete { .. });
-            let refs: Vec<MessageRef> = targets
-                .iter()
-                .filter_map(|t| MessageRef::parse(&t.id))
-                .collect();
-            remove_messages(state, user_id, &refs, permanent)
-                .await
-                .map(|(done, missing)| {
-                    let verb = if permanent {
-                        "Deleted"
-                    } else {
-                        "Moved to the trash"
-                    };
-                    if missing == 0 {
-                        format!("{verb}: {done} message(s).")
-                    } else {
-                        format!("{verb}: {done} message(s). {missing} were already gone.")
-                    }
-                })
-        }
-    };
-    let (status, text) = match &result {
-        Ok(s) => (ApprovalStatus::Done, s.clone()),
-        Err(e) => (ApprovalStatus::Failed, e.clone()),
-    };
-    state
-        .store
-        .finish_approval(user_id, approval_id, status, &text)
-        .map_err(internal)?;
-    state
-        .store
-        .audit(
-            user_id,
-            "approval",
-            None,
-            1,
-            status.as_str(),
-            Some(pending.kind()),
-        )
-        .map_err(internal)?;
-    result
+    Ok(Removed {
+        count: done,
+        missing,
+    })
 }
 
 #[cfg(test)]

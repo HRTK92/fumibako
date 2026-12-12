@@ -61,12 +61,6 @@ struct MailAccountRow {
     sync: String,
 }
 
-struct ApprovalRow {
-    id: String,
-    kind: &'static str,
-    created: String,
-}
-
 struct AuditRow {
     at: String,
     action: &'static str,
@@ -82,7 +76,6 @@ struct AccountPage<'a> {
     grants: Vec<GrantRow>,
     accounts: Vec<MailAccountRow>,
     outlook_enabled: bool,
-    approvals: Vec<ApprovalRow>,
     audit: Vec<AuditRow>,
     disk_cache: bool,
     sync_months: u32,
@@ -96,7 +89,6 @@ fn kind_label(kind: &str) -> &'static str {
         "trash" => "ゴミ箱へ移動",
         "delete" => "完全削除",
         "draft" => "下書き作成",
-        "approval" => "承認",
         _ => "その他",
     }
 }
@@ -135,17 +127,6 @@ async fn home(State(state): State<Shared>, headers: HeaderMap) -> Response {
         sync_months: settings.sync_months,
         cache_entries,
         cache_mb: format!("{:.1}", cache_bytes as f64 / 1_048_576.0),
-        approvals: state
-            .store
-            .open_approvals(&user.id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| ApprovalRow {
-                kind: kind_label(&a.kind),
-                created: format_time(a.created_at),
-                id: a.id,
-            })
-            .collect(),
         audit: state
             .store
             .audit_log(&user.id, 30)

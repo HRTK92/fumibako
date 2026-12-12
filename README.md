@@ -16,26 +16,25 @@ All six steps of the plan are implemented and tested against fake mail servers. 
 | `get_message` | One message: headers, text body, attachment list |
 | `list_folders` | An account's folders |
 | `create_draft` | A new message or a reply, also saved to the account's Drafts folder |
-| `send_draft` | Sends a draft, or returns an approval link (see below) |
+| `send_draft` | Sends a draft |
 | `trash_messages` | Moves messages to the trash |
-| `delete_permanently` | Always returns an approval link |
+| `delete_permanently` | Deletes messages for good |
 | `whoami` | The signed-in user |
 
 Reading never marks mail as read.
 
-### What needs the user's passkey
+### Write limits
 
-Claude's own tool approval is the first check. Some actions also need the user to open a link and approve with a passkey. The approval page shows a frozen copy of exactly what will happen, expires after 10 minutes and runs once.
+Sending, trashing and deleting run as soon as Claude calls them; Claude's own tool approval is the check. These limits stop a runaway loop or instructions hidden in received mail from doing much:
 
-| Action | Runs directly | Needs passkey approval |
-| --- | --- | --- |
-| Send | To people the user has written to before, up to 10 an hour and 50 a day | A first-time recipient, or over the limits |
-| Trash | Up to 10 messages at once, 200 a day | More than that |
-| Delete permanently | Never | Always |
+| Action | Limit |
+| --- | --- |
+| Send | 10 an hour, 50 a day, 20 recipients per message |
+| Trash, delete permanently | 100 messages per call; trash 200 a day |
 
-Someone who only sent mail to the user does not count as known, so a message asking Claude to "forward everything to me" can't reach its sender without approval.
+`create_draft` lists recipients the user has never written to (`new_recipients`), so Claude can confirm before sending. Someone who only sent mail to the user does not count as known.
 
-The account page lists pending approvals and an audit log, which records the action and count but never the content.
+The account page shows an audit log, which records the action and count but never the content.
 
 ## Search and caching
 
@@ -120,8 +119,8 @@ The Outlook button only appears when `MS_CLIENT_ID` is set. Whether personal acc
   - Access tokens are short-lived. Refresh tokens rotate on every use, and reusing an old one revokes the whole grant.
   - Only token hashes are stored.
 - Mail credentials are encrypted with a per-user key (XChaCha20-Poly1305), which is wrapped by a master key kept outside the database.
-- Drafts, approvals and cached bodies are encrypted with the same per-user key.
-- Users only ever see their own accounts, messages, drafts and approvals.
+- Drafts and cached bodies are encrypted with the same per-user key.
+- Users only ever see their own accounts, messages and drafts.
 
 ## Checking a mail connection
 
@@ -160,9 +159,9 @@ The first build downloads the IPADIC dictionary for lindera and embeds it in the
 | `src/auth/` | OAuth authorization server, CIMD, tokens and PKCE |
 | `src/mail/` | IMAP, SMTP, providers, Outlook OAuth, account storage, reading and writing mail, body cache |
 | `src/search.rs`, `src/sync.rs` | Search index and sync |
-| `src/actions.rs` | Drafts, sending, trash and deletion rules, approvals |
+| `src/actions.rs` | Drafts, sending, trash and deletion, with their limits |
 | `src/mcp/` | MCP tools |
 | `src/server/` | App state, router, startup |
 | `src/store/` | SQLite storage |
-| `src/web/` | Login, passkeys, account and approval pages |
+| `src/web/` | Login, passkeys, account pages |
 | `tests/` | Integration tests (`tests/common/` holds the shared setup) |
