@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}ログイン - fumibako{% endblock %}
+{% block content %}
+<h1>ログイン</h1>
+<p>登録済みのパスキーでログインします。</p>
+<button type="button" id="login" data-next="{{ next }}">パスキーでログイン</button>
+<p id="status" class="status" role="status"></p>
+<p class="note">利用には管理者からの招待が必要です。</p>
+{% endblock %}
+{% block scripts %}<script src="/static/webauthn.js"></script>{% endblock %}

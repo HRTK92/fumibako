@@ -1,7 +1,14 @@
 //! fumibako: Gmail・iCloud・Outlook.comをまとめるメールMCPサーバー。
-//!
-//! 現在はステップ1（メール接続の検証）と、暗号化の土台だけを実装している。
 
+pub mod cimd;
+pub mod config;
 pub mod crypto;
+pub mod ephemeral;
 pub mod mail;
+pub mod mcp;
+pub mod oauth;
 pub mod provider;
+pub mod server;
+pub mod store;
+pub mod token;
+pub mod web;

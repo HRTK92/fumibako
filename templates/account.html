@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}アカウント - fumibako{% endblock %}
+{% block content %}
+<h1>{{ user_name }} さん</h1>
+
+<section>
+<h2>パスキー</h2>
+<table>
+<thead><tr><th>名前</th><th>登録</th><th>最終利用</th><th></th></tr></thead>
+<tbody>
+{% for p in passkeys %}
+<tr>
+<td>{{ p.label }}</td><td>{{ p.created }}</td><td>{{ p.last_used }}</td>
+<td><form method="post" action="/account/passkeys/delete"><input type="hidden" name="id" value="{{ p.id }}"><button type="submit" class="secondary small">削除</button></form></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if passkeys.len() < 2 %}<p class="note">パスキーが 1 本だけです。なくしたときのために、別の端末で 2 本目を登録してください。</p>{% endif %}
+<label for="label">追加するパスキーの名前</label>
+<input id="label" type="text" maxlength="40" autocomplete="off" placeholder="例: Mac">
+<button type="button" id="register">パスキーを追加</button>
+<p id="status" class="status" role="status"></p>
+</section>
+
+<section>
+<h2>接続中のクライアント</h2>
+{% if grants.is_empty() %}
+<p>まだありません。Claude のコネクタ設定でこのサーバーの URL を追加すると、ここに表示されます。</p>
+{% else %}
+<table>
+<thead><tr><th>クライアント</th><th>許可</th><th>最終利用</th><th></th></tr></thead>
+<tbody>
+{% for g in grants %}
+<tr>
+<td>{{ g.name }}<br><span class="note">{{ g.client_host }}</span></td><td>{{ g.created }}</td><td>{{ g.last_used }}</td>
+<td><form method="post" action="/account/grants/revoke"><input type="hidden" name="id" value="{{ g.id }}"><button type="submit" class="secondary small">失効</button></form></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</section>
+
+<form method="post" action="/logout"><button type="submit" class="secondary">ログアウト</button></form>
+{% endblock %}
+{% block scripts %}<script src="/static/webauthn.js"></script>{% endblock %}

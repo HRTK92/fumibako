@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}接続の許可 - fumibako{% endblock %}
+{% block content %}
+<h1>接続の許可</h1>
+<p><strong>{{ client_name }}</strong>（{{ client_host }}）が、{{ user_name }} さんの fumibako へのアクセスを求めています。</p>
+<p>許可すると、このクライアントはあなたのメールアカウントの検索や本文の取得などを行えるようになります。許可はアカウント画面からいつでも取り消せます。</p>
+<p class="note">許可後の戻り先: {{ redirect_host }}</p>
+<form method="post" action="/authorize/decision" class="actions">
+<input type="hidden" name="req" value="{{ req }}">
+<button type="submit" name="decision" value="approve">許可する</button>
+<button type="submit" name="decision" value="deny" class="secondary">拒否する</button>
+</form>
+{% endblock %}

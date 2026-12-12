@@ -1,0 +1,20 @@
+services:
+  mail-mcp:
+    build: .
+    restart: unless-stopped
+    ports: ["443:8443"]
+    environment:
+      PUBLIC_URL: https://mail.example.com
+      ACME_EMAIL: admin@example.com
+      # 動作を確かめてから true にする（既定は Let's Encrypt のステージング）
+      ACME_PRODUCTION: "false"
+      MASTER_KEY_FILE: /run/secrets/master_key
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: [/srv/mail-mcp:/data]
+    secrets: [master_key]
+secrets:
+  master_key:
+    file: ./master_key

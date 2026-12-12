@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}パスキーの登録 - fumibako{% endblock %}
+{% block content %}
+{% if recovery %}
+<h1>パスキーの再登録</h1>
+<p>{{ display_name }} さんのアカウントに、新しいパスキーを登録します。</p>
+{% else %}
+<h1>ようこそ、{{ display_name }} さん</h1>
+<p>fumibako は、Gmail・iCloud・Outlook.com のメールを Claude から使えるようにするサーバーです。</p>
+<section class="notice">
+<h2>登録の前にお読みください</h2>
+<ul>
+<li>メールはエンドツーエンドで暗号化されていません。検索や本文の取得のために、このサーバーはメールを平文で扱い、Claude にも平文で渡します。</li>
+<li>サーバーはあなたがいないときもメールを同期します。そのため、サーバーの管理者や、稼働中のサーバーへ侵入した人からデータを隠し切ることはできません。</li>
+<li>メールアカウントの認証情報と本文のキャッシュは暗号化して保存します。メールの原本はこのサーバーに保存しません。</li>
+<li>受信メールに書かれた指示で AI が誤動作するおそれがあります。送信や削除の前には内容を確認してください。</li>
+</ul>
+</section>
+{% endif %}
+<label for="label">このパスキーの名前</label>
+<input id="label" type="text" maxlength="40" value="iPhone" autocomplete="off">
+<button type="button" id="register" data-invite="{{ token }}">{% if recovery %}パスキーを登録{% else %}同意してパスキーを登録{% endif %}</button>
+<p id="status" class="status" role="status"></p>
+<p class="note">パスキーをなくすとログインできなくなります。登録後、別の端末でも 2 本目を登録してください。</p>
+{% endblock %}
+{% block scripts %}<script src="/static/webauthn.js"></script>{% endblock %}

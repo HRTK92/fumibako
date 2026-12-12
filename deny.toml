@@ -14,7 +14,9 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CDLA-Permissive-2.0",
-    "OpenSSL",
+    "0BSD",
+    # webauthn-rs。ファイル単位のコピーレフトで、改変せずに使う限り義務は生じない
+    "MPL-2.0",
 ]
 
 [bans]

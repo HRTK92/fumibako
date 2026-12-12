@@ -1,0 +1,276 @@
+//! HTTPサーバーの組み立て。TLSはこのプロセスで終端する（ACMEのTLS-ALPN-01、80番は使わない）。
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
+use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use tokio_util::sync::CancellationToken;
+use webauthn_rs::prelude::{DiscoverableAuthentication, PasskeyRegistration, Uuid};
+use webauthn_rs::{Webauthn, WebauthnBuilder};
+
+use crate::cimd::MetadataSource;
+use crate::config::{Config, ServeArgs};
+use crate::crypto::MasterKey;
+use crate::ephemeral::{RateLimiter, TtlMap};
+use crate::store::Store;
+use crate::{mcp, oauth, web};
+
+pub const ACCESS_TTL: i64 = 30 * 60;
+pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
+pub const SESSION_TTL: i64 = 12 * 3600;
+pub const CODE_TTL: i64 = 60;
+
+/// 認可画面の途中状態（同意を待っている認可リクエスト）。
+#[derive(Debug, Clone)]
+pub struct PendingAuthorization {
+    pub client_id: String,
+    pub client_name: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub state: Option<String>,
+    pub resource: String,
+    pub scope: String,
+}
+
+#[derive(Clone)]
+pub enum Ceremony {
+    Login(DiscoverableAuthentication),
+    Register {
+        reg: PasskeyRegistration,
+        user_id: Uuid,
+        invite: Option<String>,
+        new_user_name: Option<String>,
+        label: String,
+    },
+}
+
+pub struct AppState {
+    pub config: Config,
+    pub store: Store,
+    pub master: MasterKey,
+    pub webauthn: Webauthn,
+    pub cimd: Box<dyn MetadataSource>,
+    pub pending: TtlMap<PendingAuthorization>,
+    pub ceremonies: TtlMap<Ceremony>,
+    pub limiter: RateLimiter,
+}
+
+pub type Shared = Arc<AppState>;
+
+impl AppState {
+    pub fn new(
+        config: Config,
+        store: Store,
+        master: MasterKey,
+        cimd: Box<dyn MetadataSource>,
+    ) -> Result<Self> {
+        let webauthn = WebauthnBuilder::new(config.rp_id(), &config.public_url)
+            .context("WebAuthn configuration")?
+            .rp_name("fumibako")
+            .build()
+            .context("WebAuthn configuration")?;
+        Ok(Self {
+            config,
+            store,
+            master,
+            webauthn,
+            cimd,
+            pending: TtlMap::new(Duration::from_secs(600)),
+            ceremonies: TtlMap::new(Duration::from_secs(300)),
+            limiter: RateLimiter::new(Duration::from_secs(60)),
+        })
+    }
+}
+
+pub fn router(state: Shared) -> Router {
+    let mcp_service = {
+        let factory_state = state.clone();
+        StreamableHttpService::new(
+            move || Ok(mcp::MailServer::new(factory_state.clone())),
+            Arc::new(NeverSessionManager::default()),
+            StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(false)
+                .with_json_response(true)
+                .with_sse_keep_alive(None)
+                .with_allowed_hosts([state.config.host.clone()])
+                .with_max_request_body_bytes(256 * 1024),
+        )
+    };
+    let mcp_routes =
+        Router::new()
+            .route_service("/mcp", mcp_service)
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                oauth::require_bearer,
+            ));
+
+    Router::new()
+        .merge(oauth::routes())
+        .merge(web::routes())
+        .with_state(state.clone())
+        .merge(mcp_routes)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            browser_post_origin_check,
+        ))
+        .layer(middleware::from_fn_with_state(state, security_headers))
+}
+
+/// ブラウザからのPOSTは自分のオリジンからのものだけ受け付ける（CSRF対策）。
+/// /token と /mcp はブラウザ以外のクライアントが呼ぶので対象外。
+async fn browser_post_origin_check(
+    State(state): State<Shared>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if req.method() == Method::POST && path != "/token" && path != "/mcp" {
+        let ok = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|o| o == state.config.issuer);
+        if !ok {
+            return (StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+async fn security_headers(State(state): State<Shared>, req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+             connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    // no-referrer だとフォームのPOSTで Origin: null になり、CSRF対策の確認が通らない。
+    // same-origin なら他サイトへは何も送らない（認可コード入りのURLも漏れない）。
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if state.config.secure_cookies {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=63072000"),
+        );
+    }
+    resp
+}
+
+/// 接続元IP。ConnectInfo がない（テストなど）ときは未指定アドレスとして扱う。
+/// 前段にプロキシを置かない構成なので、X-Forwarded-For は見ない。
+pub struct ClientIp(pub std::net::IpAddr);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(ClientIp(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(a)| a.ip())
+                .unwrap_or(std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
+        ))
+    }
+}
+
+pub async fn serve(args: ServeArgs) -> Result<()> {
+    let config = Config::new(
+        &args.public_url,
+        args.no_tls,
+        args.cimd_allowed_hosts.clone(),
+    )?;
+    std::fs::create_dir_all(&args.data_dir)
+        .with_context(|| format!("creating {}", args.data_dir.display()))?;
+    let store = Store::open(&args.data_dir.join("fumibako.db"))?;
+    let master = crate::crypto::keyfile::load(&args.master_key_file)?;
+    let cimd = Box::new(crate::cimd::HttpMetadataSource::new()?);
+    let state = Arc::new(AppState::new(config.clone(), store, master, cimd)?);
+
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                tick.tick().await;
+                if let Err(e) = state.store.purge_expired() {
+                    tracing::warn!(error = %e, "purging expired rows");
+                }
+            }
+        });
+    }
+
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let shutdown = CancellationToken::new();
+    {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            shutdown.cancel();
+        });
+    }
+
+    tracing::info!(url = %config.issuer, listen = %args.listen, "starting server");
+    if args.no_tls {
+        let listener = tokio::net::TcpListener::bind(args.listen).await?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { shutdown.cancelled().await })
+            .await?;
+        return Ok(());
+    }
+
+    let domain = config.rp_id().to_owned();
+    let mut acme = rustls_acme::AcmeConfig::new([domain])
+        .contact(args.acme_email.iter().map(|e| format!("mailto:{e}")))
+        .cache(rustls_acme::caches::DirCache::new(
+            args.data_dir.join("acme"),
+        ))
+        .directory_lets_encrypt(args.acme_production)
+        .state();
+    let acceptor = acme.axum_acceptor(acme.default_rustls_config());
+    tokio::spawn(async move {
+        while let Some(event) = acme.next().await {
+            match event {
+                Ok(ok) => tracing::info!(event = ?ok, "acme"),
+                Err(err) => tracing::error!(error = ?err, "acme"),
+            }
+        }
+    });
+    let handle = axum_server::Handle::new();
+    {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            handle.graceful_shutdown(Some(Duration::from_secs(10)));
+        });
+    }
+    axum_server::bind(args.listen)
+        .acceptor(acceptor)
+        .handle(handle)
+        .serve(app)
+        .await?;
+    Ok(())
+}

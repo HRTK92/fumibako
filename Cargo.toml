@@ -8,22 +8,42 @@ publish = false
 
 [dependencies]
 anyhow = "1.0.105"
+askama = "0.16.1"
 async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+axum = { version = "0.8.9", features = ["macros"] }
+axum-server = "0.8"
 base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
+http = "1.6.0"
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots", "hostname"] }
 mail-parser = { version = "0.11.9", features = ["full_encoding"] }
 rand = "0.10.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+rmcp = { version = "3.13.0", features = ["server", "transport-streamable-http-server"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustls-acme = { version = "0.15.4", default-features = false, features = ["aws-lc-rs", "axum", "tls12", "webpki-roots"] }
 rustls-pki-types = "1.16.0"
+schemars = "1"
 secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+tokio-util = "0.7.20"
+tower-http = { version = "0.7.1", features = ["trace", "set-header", "limit"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = { version = "2.5.9", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+webauthn-rs = { version = "0.6.3", features = ["conditional-ui"] }
+webauthn-rs-proto = "0.6"
 webpki-roots = "1.0.12"
 zeroize = "1.9.2"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }

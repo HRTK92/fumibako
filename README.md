@@ -9,7 +9,7 @@ Gmail、iCloud、Outlook.com をまとめて扱う Rust 製のメール MCP サ�
 | ステップ | 内容 | 状態 |
 | --- | --- | --- |
 | 1 | メール接続の検証（3社の IMAP 取得と SMTP 送信） | `probe` コマンドを実装。実アカウントでの確認待ち |
-| 2 | 認証（パスキー、OAuth 認可サーバー、ダミーツールで claude.ai から接続） | 未着手 |
+| 2 | 認証（パスキー、OAuth 認可サーバー、ダミーツールで claude.ai から接続） | 実装済み。claude.ai からの接続確認待ち |
 | 3 | アカウント管理（招待、暗号化保存、Outlook 連携） | 暗号化の土台（`src/crypto.rs`）のみ |
 | 4 | 検索と読み取り（同期、tantivy、日本語検索、本文キャッシュ） | 未着手 |
 | 5 | 書き込み（下書き、送信、削除、承認画面） | 未着手 |
@@ -55,6 +55,65 @@ cargo run -- probe --provider outlook --user you@outlook.com
 
 TLS は rustls（aws-lc-rs、ポスト量子の鍵交換に対応）と webpki-roots で行い、OS の証明書ストアには頼りません。
 
+## ステップ2: 認証
+
+サーバー自身が OAuth の認可サーバーになり、利用者はパスキーだけでログインします。MCP のツールは接続確認用の `whoami` だけです。
+
+### 起動
+
+```bash
+cargo run -- keygen --out master_key
+```
+
+```bash
+docker compose up -d --build
+```
+
+`compose.yaml` の `PUBLIC_URL` と `ACME_EMAIL` を書き換えてから起動します。証明書は Let's Encrypt から TLS-ALPN-01 で取るので、80 番は開けません。最初はステージング環境で証明書が取れることを確かめ、`ACME_PRODUCTION` を `true` にします。
+
+### 利用者の招待
+
+管理者がコンテナ内で招待リンクを発行し、本人に渡します。リンクは 1 回限りで、既定では 72 時間で失効します。
+
+```bash
+docker compose exec mail-mcp fumibako invite --name "花子"
+```
+
+利用者はリンクを開き、説明（E2EE ではないこと、など）を読んでパスキーを登録します。ログイン後のアカウント画面で 2 本目のパスキーを登録できます。パスキーをすべてなくした利用者には、復旧リンクを発行します。
+
+```bash
+docker compose exec mail-mcp fumibako users
+```
+
+```bash
+docker compose exec mail-mcp fumibako recover --user <利用者ID>
+```
+
+### Claude からの接続
+
+claude.ai の「設定 → コネクタ → カスタムコネクタを追加」で `https://<公開ドメイン>/mcp` を指定します。ブラウザで fumibako のログインと許可の画面が開き、許可すると `whoami` が使えるようになります。
+
+### 実装していること
+
+| 項目 | 内容 |
+| --- | --- |
+| メタデータ | `/.well-known/oauth-protected-resource`（RFC 9728）、`/.well-known/oauth-authorization-server`（RFC 8414） |
+| 未認証の `/mcp` | 401 と `WWW-Authenticate: Bearer resource_metadata=...` |
+| クライアント登録 | CIMD のみ（DCR は実装しない）。取得先は `CIMD_ALLOWED_HOSTS`（既定 `claude.ai,claude.com`）に限り、名前解決の結果が内部アドレスなら接続しない。リダイレクトは追わず、大きさと時間に上限がある |
+| 認可 | PKCE S256 必須、`resource` を検証、応答に `iss` を付ける。同意画面で利用者が許可する |
+| トークン | アクセストークンは 30 分、リフレッシュトークンは 30 日。どちらも不透明な値で、DB にはハッシュだけを置く。リフレッシュは毎回交換し、使用済みのものが来たら許可ごと失効させる。認可コードの再利用も同じ |
+| 利用者の特定 | `/mcp` の入口でアクセストークンから決め、ツールには引数ではなくリクエストの拡張で渡す |
+| パスキー | webauthn-rs。ユーザー検証を必須にし、端末に保存されるパスキー（discoverable）を求めるので、ユーザー名なしでログインできる |
+| Web 画面 | アカウント画面でパスキーの追加・削除（最後の 1 本は消せない）と、接続中のクライアントの失効ができる |
+| CSRF など | ブラウザからの POST は自分のオリジンからだけ受け付ける。セッションクッキーは `__Host-`・HttpOnly・SameSite=Lax。CSP で外部スクリプトとインラインスクリプトを禁止 |
+| レート制限 | ログイン、パスキー登録、認可、トークン発行に IP ごとの上限 |
+| MCP | rmcp 3 のステートレスな Streamable HTTP。`Host` ヘッダーを公開ドメインに限る |
+
+### まだやっていないこと
+
+- `/mcp` を Anthropic の送信元 IP に絞る設定
+- claude.ai からの実際の接続確認。claude.ai の CIMD の URL が許可リストの外だった場合は、ログの `rejected client_id` に出る URL のホストを `CIMD_ALLOWED_HOSTS` に足す
+
 ## 暗号化の土台
 
 `src/crypto.rs` はエンベロープ暗号化を実装しています。
@@ -68,6 +127,14 @@ TLS は rustls（aws-lc-rs、ポスト量子の鍵交換に対応）と webpki-r
 
 ```bash
 cargo test
+```
+
+パスキーの登録とログインは、Chromium の仮想認証器を使ったブラウザでの確認もしています（リポジトリには含めていません）。
+
+ローカルで画面を見るときは TLS なしで起動できます（公開 URL が localhost のときだけ）。
+
+```bash
+PUBLIC_URL=http://localhost:8080 DATA_DIR=./data MASTER_KEY_FILE=./master_key LISTEN=127.0.0.1:8080 cargo run -- serve --no-tls
 ```
 
 ```bash

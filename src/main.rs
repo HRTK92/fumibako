@@ -9,6 +9,7 @@ use secrecy::SecretString;
 use fumibako::crypto;
 use fumibako::mail::{self, Credentials, Secret};
 use fumibako::provider::{self, AuthMethod, Provider};
+use fumibako::store::Invite;
 
 #[derive(Parser)]
 #[command(version, about = "Mail MCP server for Gmail, iCloud and Outlook.com")]
@@ -26,6 +27,55 @@ enum Command {
         #[arg(long, default_value = "master_key")]
         out: PathBuf,
     },
+    /// MCPサーバーとWeb画面を起動する。
+    Serve(Box<fumibako::config::ServeArgs>),
+    /// 新しい利用者の招待リンク（1回限り）を発行する。
+    Invite {
+        #[command(flatten)]
+        admin: AdminArgs,
+        /// 利用者の表示名。
+        #[arg(long)]
+        name: String,
+        /// 有効期間（時間）。
+        #[arg(long, default_value_t = 72)]
+        hours: i64,
+    },
+    /// パスキーをすべてなくした利用者のための復旧リンクを発行する。
+    Recover {
+        #[command(flatten)]
+        admin: AdminArgs,
+        /// 利用者ID（`users` で確認する）。
+        #[arg(long)]
+        user: String,
+        #[arg(long, default_value_t = 24)]
+        hours: i64,
+    },
+    /// 利用者の一覧を出す。
+    Users {
+        #[command(flatten)]
+        admin: AdminArgs,
+    },
+}
+
+#[derive(Args)]
+struct AdminArgs {
+    #[arg(long, env = "PUBLIC_URL")]
+    public_url: url::Url,
+    #[arg(long, env = "DATA_DIR", default_value = "/data")]
+    data_dir: PathBuf,
+}
+
+impl AdminArgs {
+    fn store(&self) -> Result<fumibako::store::Store> {
+        fumibako::store::Store::open(&self.data_dir.join("fumibako.db"))
+    }
+
+    fn link(&self, token: &str) -> String {
+        format!(
+            "{}/invite/{token}",
+            self.public_url.as_str().trim_end_matches('/')
+        )
+    }
 }
 
 #[derive(Args)]
@@ -83,6 +133,40 @@ async fn main() -> Result<()> {
         Command::Keygen { out } => {
             crypto::keyfile::generate(&out)?;
             eprintln!("wrote master key to {}", out.display());
+            Ok(())
+        }
+        Command::Serve(args) => fumibako::server::serve(*args).await,
+        Command::Invite { admin, name, hours } => {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 40 {
+                bail!("name must be 1-40 characters");
+            }
+            let tok = admin.store()?.create_invite(
+                &Invite::NewUser {
+                    display_name: name.to_owned(),
+                },
+                hours * 3600,
+            )?;
+            println!("{}", admin.link(&tok));
+            eprintln!("{hours} 時間有効、1 回限りの招待リンクです。本人だけに渡してください。");
+            Ok(())
+        }
+        Command::Recover { admin, user, hours } => {
+            let store = admin.store()?;
+            if store.user(&user)?.is_none() {
+                bail!("no such user: {user}");
+            }
+            let tok = store.create_invite(&Invite::Recovery { user_id: user }, hours * 3600)?;
+            println!("{}", admin.link(&tok));
+            eprintln!(
+                "{hours} 時間有効、1 回限りの復旧リンクです。本人確認をしてから渡してください。"
+            );
+            Ok(())
+        }
+        Command::Users { admin } => {
+            for (u, passkeys) in admin.store()?.list_users()? {
+                println!("{}\t{}\tpasskeys={passkeys}", u.id, u.display_name);
+            }
             Ok(())
         }
     }
