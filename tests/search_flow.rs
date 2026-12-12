@@ -53,20 +53,20 @@ async fn japanese_search_across_accounts_and_isolated_per_user() {
     assert_eq!(accounts.len(), 3);
     let gmail = accounts
         .iter()
-        .find(|a| a["account_id"] == json!(f.gmail))
+        .find(|a| a["account"] == json!(GMAIL))
         .unwrap();
     assert_eq!(gmail["indexed"], json!(3));
     assert!(gmail["last_synced"].is_string());
 }
 
 #[tokio::test]
-async fn filters_by_service_and_dates() {
+async fn filters_by_account_and_dates() {
     let f = MailFixture::new();
     f.sync_all().await;
     let v = f
         .ok(
             "search_messages",
-            json!({"service": "icloud", "sort": "newest"}),
+            json!({"accounts": [common::ICLOUD], "sort": "newest"}),
         )
         .await;
     assert_eq!(subjects(&v), ["i-unread", "i-old"]);
@@ -82,7 +82,7 @@ async fn filters_by_service_and_dates() {
         .await;
     assert!(err.contains("YYYY-MM-DD"), "{err}");
     let err = f
-        .err("search_messages", json!({"account_id": f.bob_gmail}))
+        .err("search_messages", json!({"accounts": [common::BOB]}))
         .await;
     assert!(err.contains("account not found"), "{err}");
 }
@@ -111,7 +111,7 @@ async fn sync_follows_new_deleted_and_rebuilt_folders() {
     let v = f
         .ok(
             "search_messages",
-            json!({"service": "gmail", "sort": "newest"}),
+            json!({"accounts": [GMAIL], "sort": "newest"}),
         )
         .await;
     assert_eq!(subjects(&v), ["g-later", "g-new", "g-unread"]);

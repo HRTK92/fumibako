@@ -198,7 +198,10 @@ async fn add_list_and_delete_app_password_account() {
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0]["service"], "gmail");
     assert_eq!(accounts[0]["email"], "alice@gmail.com");
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    assert!(accounts[0].get("id").is_none());
+    let id = h.state.store.list_mail_accounts(alice).unwrap()[0]
+        .id
+        .clone();
     assert!(
         !listed.to_string().contains("abcdefghijklmnop"),
         "secrets must not leak"

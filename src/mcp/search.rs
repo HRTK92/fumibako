@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::messages::{MAX_LIMIT, MessageRef, Service, internal, select_accounts};
+use super::messages::{MAX_LIMIT, MessageRef, internal, select_accounts};
 use crate::search::SearchQuery;
 use crate::server::AppState;
 use crate::sync;
@@ -18,12 +18,10 @@ pub struct SearchParams {
     /// Only messages from this sender (name or address).
     #[serde(default)]
     pub from: Option<String>,
-    /// Only this service's accounts.
+    /// Only these accounts, by email address (e.g. ["me@gmail.com", "work@gmail.com"]). Omit to
+    /// use every connected account.
     #[serde(default)]
-    pub service: Option<Service>,
-    /// Only this account (an id from list_accounts).
-    #[serde(default)]
-    pub account_id: Option<String>,
+    pub accounts: Vec<String>,
     /// Only this folder.
     #[serde(default)]
     pub folder: Option<String>,
@@ -52,8 +50,8 @@ pub struct SearchResult {
 pub struct SearchHit {
     /// Pass this to get_message.
     pub id: String,
-    pub account_id: String,
     pub service: String,
+    /// The account's email address.
     pub account: String,
     pub folder: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,9 +63,9 @@ pub struct SearchHit {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct SyncState {
-    pub account_id: String,
+    /// The account's email address.
+    pub account: String,
     pub service: String,
-    pub email: String,
     pub indexed: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced: Option<String>,
@@ -83,7 +81,7 @@ pub async fn search_messages(
     user_id: &str,
     p: SearchParams,
 ) -> Result<SearchResult, String> {
-    let accounts = select_accounts(state, user_id, p.service, p.account_id.as_deref())?;
+    let accounts = select_accounts(state, user_id, &p.accounts)?;
     let parse = |s: &Option<String>, name: &str| -> Result<Option<i64>, String> {
         s.as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -144,7 +142,6 @@ pub async fn search_messages(
                         folder: h.folder.clone(),
                     }
                     .encode(),
-                    account_id: h.account_id,
                     service: a.provider.clone(),
                     account: a.email.clone(),
                     folder: h.folder,
@@ -159,9 +156,8 @@ pub async fn search_messages(
             .map(|a| {
                 let s = statuses.iter().find(|s| s.account_id == a.id);
                 SyncState {
-                    account_id: a.id.clone(),
+                    account: a.email.clone(),
                     service: a.provider.clone(),
-                    email: a.email.clone(),
                     indexed: s.map_or(0, |s| s.indexed),
                     last_synced: s.and_then(|s| s.finished_at).map(crate::time::rfc3339),
                     pending: s.map_or(0, |s| s.pending),

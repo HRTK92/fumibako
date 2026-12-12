@@ -17,7 +17,7 @@ async fn reply_is_drafted_threaded_and_sent() {
 
     let d = draft(
         &f,
-        json!({"account_id": f.gmail, "body": "承知しました。伺います。",
+        json!({"body": "承知しました。伺います。",
                "reply_to_id": format!("{}:1:3:INBOX", f.gmail)}),
     )
     .await;
@@ -64,7 +64,7 @@ async fn new_recipients_are_flagged_and_sent_without_web_approval() {
     f.sync_all().await;
     let d = draft(
         &f,
-        json!({"account_id": f.icloud, "to": ["new.person@example.org"],
+        json!({"from": ICLOUD, "to": ["new.person@example.org"],
                "subject": "はじめまして", "body": "よろしくお願いします。"}),
     )
     .await;
@@ -100,7 +100,7 @@ async fn a_stranger_who_mailed_the_user_is_not_a_known_correspondent() {
     f.sync_all().await;
     let d = draft(
         &f,
-        json!({"account_id": f.gmail, "to": ["attacker@evil.example"], "body": "x"}),
+        json!({"from": GMAIL, "to": ["attacker@evil.example"], "body": "x"}),
     )
     .await;
     assert_eq!(d["new_recipients"], json!(["attacker@evil.example"]));
@@ -120,7 +120,7 @@ async fn drafts_and_accounts_are_per_user() {
     f.sync_all().await;
     let d = draft(
         &f,
-        json!({"account_id": f.gmail, "to": ["carol@example.jp"], "body": "hi"}),
+        json!({"from": GMAIL, "to": ["carol@example.jp"], "body": "hi"}),
     )
     .await;
     assert_eq!(d["new_recipients"], json!(["carol@example.jp"]));
@@ -137,7 +137,7 @@ async fn drafts_and_accounts_are_per_user() {
         .err_as(
             &f.bob_token,
             "create_draft",
-            json!({"account_id": f.gmail, "to": ["x@example.com"], "body": "x"}),
+            json!({"from": GMAIL, "to": ["x@example.com"], "body": "x"}),
         )
         .await;
     assert!(err.contains("account not found"), "{err}");
@@ -161,7 +161,7 @@ async fn many_sends_in_a_row_are_not_limited() {
     for i in 0..60 {
         let d = draft(
             &f,
-            json!({"account_id": f.gmail, "to": ["tanaka@example.jp"], "body": format!("#{i}")}),
+            json!({"from": GMAIL, "to": ["tanaka@example.jp"], "body": format!("#{i}")}),
         )
         .await;
         f.ok("send_draft", json!({"draft_id": d["draft_id"]})).await;
@@ -169,7 +169,7 @@ async fn many_sends_in_a_row_are_not_limited() {
     assert_eq!(f.mail.world().sent.len(), 60);
     // Many recipients on one message are fine too
     let many: Vec<String> = (0..30).map(|i| format!("p{i}@example.com")).collect();
-    let d = draft(&f, json!({"account_id": f.gmail, "to": many, "body": "x"})).await;
+    let d = draft(&f, json!({"from": GMAIL, "to": many, "body": "x"})).await;
     f.ok("send_draft", json!({"draft_id": d["draft_id"]})).await;
     assert_eq!(f.mail.world().sent[60].recipients.len(), 30);
 }
@@ -179,19 +179,19 @@ async fn draft_validation() {
     let f = MailFixture::new();
     for (args, want) in [
         (
-            json!({"account_id": f.gmail, "body": "x"}),
+            json!({"from": GMAIL, "body": "x"}),
             "at least one recipient",
         ),
         (
-            json!({"account_id": f.gmail, "to": ["not an address"], "body": "x"}),
+            json!({"from": GMAIL, "to": ["not an address"], "body": "x"}),
             "invalid address",
         ),
         (
-            json!({"account_id": f.gmail, "to": ["a@example.com"], "subject": "a\r\nBcc: x@evil.example", "body": "x"}),
+            json!({"from": GMAIL, "to": ["a@example.com"], "subject": "a\r\nBcc: x@evil.example", "body": "x"}),
             "one line",
         ),
         (
-            json!({"account_id": f.bob_gmail, "to": ["a@example.com"], "body": "x"}),
+            json!({"from": common::BOB, "to": ["a@example.com"], "body": "x"}),
             "account not found",
         ),
     ] {
@@ -272,4 +272,89 @@ async fn delete_permanently_runs_directly() {
     drop(w);
     let log = f.t.state.store.audit_log("alice", 10).unwrap();
     assert!(log.iter().any(|e| e.action == "delete" && e.count == 1));
+}
+
+#[tokio::test]
+async fn several_gmail_accounts_are_told_apart_by_address() {
+    use fumibako::mail::accounts::NewSecret;
+    use fumibako::mail::provider::Provider;
+    use secrecy::SecretString;
+
+    const WORK: &str = "alice.work@gmail.com";
+    let f = MailFixture::new();
+    {
+        let mut w = f.mail.world();
+        w.add_mailbox(WORK);
+        w.deliver(
+            WORK,
+            "INBOX",
+            Msg::new(
+                "w-only",
+                "Boss <boss@corp.example>",
+                "仕事の連絡",
+                days_ago(1),
+            )
+            .unread(),
+        );
+    }
+    f.t.state
+        .accounts()
+        .save(
+            "alice",
+            Provider::Gmail,
+            WORK,
+            &NewSecret::AppPassword(SecretString::from("abcdefghijklmnop")),
+        )
+        .unwrap();
+    f.sync_all().await;
+
+    let v = f.ok("list_accounts", json!({})).await;
+    let gmails: Vec<&str> = v["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["service"] == json!("gmail"))
+        .map(|a| a["email"].as_str().unwrap())
+        .collect();
+    assert_eq!(gmails.len(), 2, "{v}");
+    assert!(gmails.contains(&GMAIL) && gmails.contains(&WORK));
+
+    let v = f
+        .ok(
+            "list_messages",
+            json!({"accounts": [WORK], "unread_only": true}),
+        )
+        .await;
+    assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(v["messages"][0]["subject"], json!("w-only"));
+    assert_eq!(v["messages"][0]["account"], json!(WORK));
+    let v = f
+        .ok(
+            "search_messages",
+            json!({"query": "仕事", "accounts": [GMAIL]}),
+        )
+        .await;
+    assert!(v["messages"].as_array().unwrap().is_empty());
+    let v = f.ok("search_messages", json!({"query": "仕事"})).await;
+    assert_eq!(v["messages"][0]["account"], json!(WORK));
+
+    // With several accounts the sender has to be named...
+    let err = f
+        .err(
+            "create_draft",
+            json!({"to": ["boss@corp.example"], "body": "x"}),
+        )
+        .await;
+    assert!(err.contains(WORK) && err.contains(GMAIL), "{err}");
+    // ...unless replying, which sends from the account that got the message
+    let id = v["messages"][0]["id"].as_str().unwrap();
+    let d = f
+        .ok(
+            "create_draft",
+            json!({"reply_to_id": id, "body": "了解です"}),
+        )
+        .await;
+    assert_eq!(d["from"], json!(WORK));
+    f.ok("send_draft", json!({"draft_id": d["draft_id"]})).await;
+    assert_eq!(f.mail.world().sent[0].from, WORK);
 }

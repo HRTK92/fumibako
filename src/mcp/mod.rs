@@ -53,11 +53,10 @@ pub struct AccountList {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AccountSummary {
-    /// The ID to use when naming this account in other tools.
-    pub id: String,
+    /// The address that names this account in other tools.
+    pub email: String,
     /// One of gmail, icloud, outlook.
     pub service: String,
-    pub email: String,
     /// A problem such as needing to reconnect. Omitted when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -67,7 +66,7 @@ pub struct AccountSummary {
 impl MailServer {
     #[tool(
         name = "list_accounts",
-        description = "List the mail accounts (Gmail, iCloud, Outlook.com) the user has connected to fumibako. Returns each account's id, service and email address.",
+        description = "List the mail accounts (Gmail, iCloud, Outlook.com) the user has connected to fumibako. Returns each account's email address (used to pick accounts in the other tools) and service. A user may have several accounts of one service, such as two Gmail addresses.",
         annotations(
             title = "List mail accounts",
             read_only_hint = true,
@@ -91,9 +90,8 @@ impl MailServer {
             accounts: accounts
                 .into_iter()
                 .map(|a| AccountSummary {
-                    id: a.id,
-                    service: a.provider,
                     email: a.email,
+                    service: a.provider,
                     problem: a.last_error,
                 })
                 .collect(),
@@ -102,7 +100,7 @@ impl MailServer {
 
     #[tool(
         name = "list_messages",
-        description = "List the latest or unread messages, newest first, across the user's mail accounts. Filter by service (gmail, icloud, outlook) or account_id; set unread_only for unread mail. Returns headers only (subject, sender, date) plus each account's unread count; use get_message with an id to read one. Does not mark anything as read.",
+        description = "List the latest or unread messages, newest first, across the user's mail accounts. Pick accounts by email address with accounts (default: all); set unread_only for unread mail. Returns headers only (subject, sender, date) plus each account's unread count; use get_message with an id to read one. Does not mark anything as read.",
         annotations(
             title = "List latest or unread messages",
             read_only_hint = true,
@@ -122,7 +120,7 @@ impl MailServer {
 
     #[tool(
         name = "search_messages",
-        description = "Search all of the user's mail accounts at once (subject, sender, recipients and body; Japanese and English). Filter by from, service, account_id, folder and a date range (since/until, YYYY-MM-DD). Sort by relevance or newest. Covers the synced period (12 months by default); mail newer than each account's last_synced may not be found yet. Returns headers and ids for get_message.",
+        description = "Search all of the user's mail accounts at once (subject, sender, recipients and body; Japanese and English). Filter by from, accounts (email addresses), folder and a date range (since/until, YYYY-MM-DD). Sort by relevance or newest. Covers the synced period (12 months by default); mail newer than each account's last_synced may not be found yet. Returns headers and ids for get_message.",
         annotations(
             title = "Search messages",
             read_only_hint = true,
@@ -142,7 +140,7 @@ impl MailServer {
 
     #[tool(
         name = "list_folders",
-        description = "List the folders (mailboxes) of the user's mail accounts, with their special use (\\Sent, \\Trash, \\All, ...). Filter by service or account_id.",
+        description = "List the folders (mailboxes) of the user's mail accounts, with their special use (\\Sent, \\Trash, \\All, ...). Pick accounts by email address with accounts (default: all).",
         annotations(title = "List folders", read_only_hint = true, open_world_hint = true)
     )]
     async fn list_folders(
@@ -178,7 +176,7 @@ impl MailServer {
 
     #[tool(
         name = "create_draft",
-        description = "Write a draft email from one of the user's accounts (plain text). Use reply_to_id to reply to a message. Nothing is sent: call send_draft with the returned draft_id. A copy goes to the account's Drafts folder. new_recipients lists people the user has never written to; check with the user before sending to them.",
+        description = "Write a draft email (plain text) from one of the user's accounts, named by its email address in from. Use reply_to_id to reply to a message. Nothing is sent: call send_draft with the returned draft_id. A copy goes to the account's Drafts folder. new_recipients lists people the user has never written to; check with the user before sending to them.",
         annotations(
             title = "Create a draft",
             read_only_hint = false,

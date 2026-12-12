@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{GMAIL, ICLOUD, MailFixture};
+use common::{BOB, GMAIL, ICLOUD, MailFixture, OUTLOOK};
 use serde_json::{Value, json};
 
 fn subjects(v: &Value) -> Vec<String> {
@@ -32,7 +32,7 @@ async fn latest_messages_merge_all_accounts_newest_first() {
     assert_eq!(accounts.len(), 3);
     let gmail = accounts
         .iter()
-        .find(|a| a["account_id"] == json!(f.gmail))
+        .find(|a| a["account"] == json!(GMAIL))
         .unwrap();
     assert_eq!(gmail["total"], json!(3));
     assert_eq!(gmail["unread"], json!(1));
@@ -68,58 +68,43 @@ async fn unread_only_and_limit() {
 }
 
 #[tokio::test]
-async fn filter_by_service_or_account() {
+async fn filter_by_account_address() {
     let f = MailFixture::new();
-    let v = f.ok("list_messages", json!({"service": "icloud"})).await;
+    let v = f.ok("list_messages", json!({"accounts": [ICLOUD]})).await;
     assert_eq!(subjects(&v), ["i-unread", "i-old"]);
     assert_eq!(v["accounts"].as_array().unwrap().len(), 1);
 
     let v = f
         .ok(
             "list_messages",
-            json!({"service": "outlook", "unread_only": true}),
+            json!({"accounts": [OUTLOOK], "unread_only": true}),
         )
         .await;
     assert_eq!(subjects(&v), ["o-unread"]);
-    assert_eq!(v["accounts"][0]["account_id"], json!(f.outlook));
+    assert_eq!(v["accounts"][0]["account"], json!(OUTLOOK));
 
-    let v = f.ok("list_messages", json!({"account_id": f.icloud})).await;
-    assert_eq!(subjects(&v), ["i-unread", "i-old"]);
-
-    // A service and account that don't match give an empty result
+    // Several addresses, matched without regard to case
     let v = f
         .ok(
             "list_messages",
-            json!({"account_id": f.icloud, "service": "gmail"}),
+            json!({"accounts": ["Alice@iCloud.com", OUTLOOK]}),
         )
         .await;
-    assert!(v["messages"].as_array().unwrap().is_empty());
+    assert_eq!(subjects(&v), ["i-unread", "o-unread", "i-old"]);
 
-    // Unknown service names fail argument validation
-    let r =
-        f.t.mcp(
-            Some(&f.token),
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                   "params": {"name": "list_messages", "arguments": {"service": "yahoo"}}}),
-        )
+    // An address that isn't connected is an error
+    let err = f
+        .err("list_messages", json!({"accounts": ["nobody@example.com"]}))
         .await;
-    let body = r.json();
-    assert!(
-        body.get("error").is_some() || body["result"]["isError"] == json!(true),
-        "{body}"
-    );
+    assert!(err.contains("account not found"), "{err}");
 }
 
 #[tokio::test]
 async fn other_users_account_is_not_found() {
     let f = MailFixture::new();
-    let err = f
-        .err("list_messages", json!({"account_id": f.bob_gmail}))
-        .await;
+    let err = f.err("list_messages", json!({"accounts": [BOB]})).await;
     assert!(err.contains("account not found"), "{err}");
-    let err = f
-        .err("list_folders", json!({"account_id": f.bob_gmail}))
-        .await;
+    let err = f.err("list_folders", json!({"accounts": [BOB]})).await;
     assert!(err.contains("account not found"), "{err}");
 
     let err = f
@@ -141,7 +126,7 @@ async fn one_broken_account_does_not_hide_the_others() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|a| a["account_id"] == json!(f.icloud))
+        .find(|a| a["account"] == json!(ICLOUD))
         .unwrap();
     assert!(icloud["error"].as_str().unwrap().contains("LOGIN failed"));
     assert!(icloud.get("unread").is_none());
@@ -228,7 +213,7 @@ async fn folder_names_are_checked() {
     let v = f
         .ok(
             "list_messages",
-            json!({"folder": "Sent", "service": "gmail"}),
+            json!({"folder": "Sent", "accounts": [GMAIL]}),
         )
         .await;
     assert_eq!(v["accounts"][0]["folder"], json!("Sent"));
@@ -237,7 +222,7 @@ async fn folder_names_are_checked() {
 #[tokio::test]
 async fn list_folders_shows_special_use() {
     let f = MailFixture::new();
-    let v = f.ok("list_folders", json!({"service": "gmail"})).await;
+    let v = f.ok("list_folders", json!({"accounts": [GMAIL]})).await;
     let s = v.to_string();
     assert!(s.contains("\\\\Trash"), "{s}");
     assert!(s.contains("INBOX"), "{s}");

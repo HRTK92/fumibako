@@ -10,7 +10,6 @@ use futures::future::join_all;
 
 use crate::mail::accounts::data_key;
 use crate::mail::cache::CacheKey;
-use crate::mail::provider::Provider;
 use crate::mail::reader::{self, FullMessage, ListQuery, MessageSummary};
 use crate::server::AppState;
 use crate::store::MailAccount;
@@ -21,33 +20,12 @@ pub const DEFAULT_MAX_CHARS: u32 = 20_000;
 pub const MAX_MAX_CHARS: u32 = 100_000;
 const DEFAULT_FOLDER: &str = "INBOX";
 
-/// Which service.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Service {
-    Gmail,
-    Icloud,
-    Outlook,
-}
-
-impl From<Service> for Provider {
-    fn from(s: Service) -> Self {
-        match s {
-            Service::Gmail => Provider::Gmail,
-            Service::Icloud => Provider::ICloud,
-            Service::Outlook => Provider::Outlook,
-        }
-    }
-}
-
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct ListMessagesParams {
-    /// Only read accounts of this service. Omit to read every connected account.
+    /// Only these accounts, by email address (e.g. ["me@gmail.com", "work@gmail.com"]). Omit to
+    /// use every connected account.
     #[serde(default)]
-    pub service: Option<Service>,
-    /// Only read this account (an id from list_accounts).
-    #[serde(default)]
-    pub account_id: Option<String>,
+    pub accounts: Vec<String>,
     /// true: only unread messages. false (default): the latest messages, read or not.
     #[serde(default)]
     pub unread_only: bool,
@@ -71,7 +49,6 @@ pub struct MessageList {
 pub struct MessageItem {
     /// Pass this to get_message to read the message.
     pub id: String,
-    pub account_id: String,
     /// gmail, icloud or outlook.
     pub service: String,
     /// The account's email address.
@@ -89,9 +66,9 @@ pub struct MessageItem {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AccountStatus {
-    pub account_id: String,
+    /// The account's email address.
+    pub account: String,
     pub service: String,
-    pub email: String,
     pub folder: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u32>,
@@ -114,7 +91,6 @@ pub struct GetMessageParams {
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct MessageDetail {
     pub id: String,
-    pub account_id: String,
     pub service: String,
     pub account: String,
     pub folder: String,
@@ -203,7 +179,7 @@ pub async fn list_messages(
     let folder = p.folder.unwrap_or_else(|| DEFAULT_FOLDER.to_owned());
     check_folder(&folder)?;
 
-    let accounts = select_accounts(state, user_id, p.service, p.account_id.as_deref())?;
+    let accounts = select_accounts(state, user_id, &p.accounts)?;
 
     let query = ListQuery {
         folder: folder.clone(),
@@ -221,9 +197,8 @@ pub async fn list_messages(
     let mut statuses = Vec::with_capacity(accounts.len());
     for (account, result) in accounts.iter().zip(results) {
         let mut status = AccountStatus {
-            account_id: account.id.clone(),
+            account: account.email.clone(),
             service: account.provider.clone(),
-            email: account.email.clone(),
             folder: folder.clone(),
             total: None,
             unread: None,
@@ -257,7 +232,6 @@ pub async fn list_messages(
                 folder: folder.clone(),
             }
             .encode(),
-            account_id: account.id.clone(),
             service: account.provider.clone(),
             account: account.email.clone(),
             subject: m.subject,
@@ -373,7 +347,6 @@ pub async fn get_message(
     let truncated = reader::truncate_chars(&mut text, max_chars as usize);
     Ok(MessageDetail {
         id: r.encode(),
-        account_id: account.id,
         service: account.provider,
         account: account.email,
         folder: r.folder,
@@ -400,12 +373,10 @@ pub async fn get_message(
 
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct ListFoldersParams {
-    /// Only this service's accounts.
+    /// Only these accounts, by email address (e.g. ["me@gmail.com", "work@gmail.com"]). Omit to
+    /// use every connected account.
     #[serde(default)]
-    pub service: Option<Service>,
-    /// Only this account (an id from list_accounts).
-    #[serde(default)]
-    pub account_id: Option<String>,
+    pub accounts: Vec<String>,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -415,9 +386,9 @@ pub struct FolderList {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AccountFolders {
-    pub account_id: String,
+    /// The account's email address.
+    pub account: String,
     pub service: String,
-    pub email: String,
     pub folders: Vec<FolderInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -432,25 +403,32 @@ pub struct FolderInfo {
     pub special_use: Option<String>,
 }
 
-/// The user's accounts, narrowed by an optional service and account id.
+/// The user's accounts, narrowed to the given email addresses (all of them when empty). An
+/// address that isn't one of the user's accounts is an error.
 pub(crate) fn select_accounts(
     state: &AppState,
     user_id: &str,
-    service: Option<Service>,
-    account_id: Option<&str>,
+    emails: &[String],
 ) -> Result<Vec<MailAccount>, String> {
-    let mut accounts = state.store.list_mail_accounts(user_id).map_err(internal)?;
-    if let Some(id) = account_id {
-        accounts.retain(|a| a.id == id);
-        if accounts.is_empty() {
-            return Err("account not found; use list_accounts to see the ids".into());
+    let accounts = state.store.list_mail_accounts(user_id).map_err(internal)?;
+    if emails.is_empty() {
+        return Ok(accounts);
+    }
+    let wanted: Vec<String> = emails
+        .iter()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .collect();
+    for w in &wanted {
+        if !accounts.iter().any(|a| a.email.eq_ignore_ascii_case(w)) {
+            return Err(format!(
+                "account not found: {w}; use list_accounts to see the connected addresses"
+            ));
         }
     }
-    if let Some(service) = service {
-        let provider = Provider::from(service);
-        accounts.retain(|a| a.provider == provider.as_str());
-    }
-    Ok(accounts)
+    Ok(accounts
+        .into_iter()
+        .filter(|a| wanted.iter().any(|w| a.email.eq_ignore_ascii_case(w)))
+        .collect())
 }
 
 pub async fn list_folders(
@@ -458,7 +436,7 @@ pub async fn list_folders(
     user_id: &str,
     p: ListFoldersParams,
 ) -> Result<FolderList, String> {
-    let accounts = select_accounts(state, user_id, p.service, p.account_id.as_deref())?;
+    let accounts = select_accounts(state, user_id, &p.accounts)?;
     let results = join_all(accounts.iter().map(|a| async move {
         let (provider, creds) = state
             .accounts()
@@ -482,9 +460,8 @@ pub async fn list_folders(
                     Err(e) => (Vec::new(), Some(e)),
                 };
                 AccountFolders {
-                    account_id: a.id.clone(),
+                    account: a.email.clone(),
                     service: a.provider.clone(),
-                    email: a.email.clone(),
                     folders: folders
                         .into_iter()
                         .filter(|f| f.selectable)

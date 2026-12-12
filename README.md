@@ -10,16 +10,18 @@ All six steps of the plan are implemented and tested against fake mail servers. 
 
 | Tool | What it does |
 | --- | --- |
-| `list_accounts` | The user's connected mail accounts |
-| `list_messages` | Latest or unread messages across accounts, newest first. Filters: `service` (`gmail`, `icloud`, `outlook`), `account_id`, `unread_only`, `folder`, `limit` |
-| `search_messages` | Full-text search (Japanese works without spaces). Filters: `from`, `service`, `account_id`, `folder`, `since`, `until`, `sort` |
+| `list_accounts` | The user's connected mail accounts (several of one service are fine, such as two Gmail addresses) |
+| `list_messages` | Latest or unread messages across accounts, newest first. Options: `accounts`, `unread_only`, `folder`, `limit` |
+| `search_messages` | Full-text search (Japanese works without spaces). Options: `accounts`, `from`, `folder`, `since`, `until`, `sort` |
 | `get_message` | One message: headers, text body, attachment list |
-| `list_folders` | An account's folders |
-| `create_draft` | A new message or a reply, also saved to the account's Drafts folder |
+| `list_folders` | Folders of the user's accounts. Option: `accounts` |
+| `create_draft` | A new message or a reply, also saved to the account's Drafts folder. `from` names the sending address |
 | `send_draft` | Sends a draft |
 | `trash_messages` | Moves messages to the trash |
 | `delete_permanently` | Deletes messages for good |
 | `whoami` | The signed-in user |
+
+Accounts are named by email address: `accounts` takes a list such as `["me@gmail.com", "work@gmail.com"]` (all accounts when omitted). A reply is sent from the account that received the message unless `from` says otherwise.
 
 Reading never marks mail as read.
 

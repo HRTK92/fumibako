@@ -5,8 +5,10 @@ use crate::server::AppState;
 
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct CreateDraftParams {
-    /// The account to send from (an id from list_accounts).
-    pub account_id: String,
+    /// The account to send from: one of the user's email addresses from list_accounts. Defaults to
+    /// the account that received the message when replying.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Recipient addresses (plain addresses such as "name@example.com").
     #[serde(default)]
     pub to: Vec<String>,
@@ -50,7 +52,7 @@ pub async fn create_draft(
         state,
         user_id,
         NewDraft {
-            account_id: p.account_id,
+            from: p.from,
             to: p.to,
             cc: p.cc,
             bcc: p.bcc,

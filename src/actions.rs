@@ -85,7 +85,9 @@ impl DraftContent {
 
 #[derive(Debug, Clone, Default)]
 pub struct NewDraft {
-    pub account_id: String,
+    /// The sender: one of the user's account addresses. Optional when replying (the account that
+    /// received the message) or when the user has only one account.
+    pub from: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
@@ -115,11 +117,39 @@ pub async fn create_draft(
     user_id: &str,
     d: NewDraft,
 ) -> Result<CreatedDraft, String> {
-    let account = state
-        .store
-        .mail_account(user_id, &d.account_id)
-        .map_err(internal)?
-        .ok_or("account not found; use list_accounts to see the ids")?;
+    let reply_ref = d
+        .reply_to
+        .as_deref()
+        .map(|id| MessageRef::parse(id).ok_or("invalid reply_to id"))
+        .transpose()?;
+    let accounts = state.store.list_mail_accounts(user_id).map_err(internal)?;
+    let account = match (&d.from, &reply_ref) {
+        (Some(from), _) => {
+            let from = from.trim();
+            accounts
+                .iter()
+                .find(|a| a.email.eq_ignore_ascii_case(from))
+                .ok_or_else(|| {
+                    format!("account not found: {from}; use list_accounts to see the connected addresses")
+                })?
+        }
+        (None, Some(r)) => accounts
+            .iter()
+            .find(|a| a.id == r.account_id)
+            .ok_or(crate::mcp::messages::NOT_FOUND)?,
+        (None, None) if accounts.len() == 1 => &accounts[0],
+        (None, None) => {
+            return Err(format!(
+                "say which account to send from: one of {}",
+                accounts
+                    .iter()
+                    .map(|a| a.email.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    .clone();
     let mut to = addresses(&d.to, "to")?;
     let cc = addresses(&d.cc, "cc")?;
     let bcc = addresses(&d.bcc, "bcc")?;
@@ -127,17 +157,11 @@ pub async fn create_draft(
     let mut in_reply_to = None;
     let mut references = Vec::new();
 
-    if let Some(id) = &d.reply_to {
-        let r = MessageRef::parse(id).ok_or("invalid reply_to id")?;
-        if state
-            .store
-            .mail_account(user_id, &r.account_id)
-            .map_err(internal)?
-            .is_none()
-        {
+    if let Some(r) = &reply_ref {
+        if !accounts.iter().any(|a| a.id == r.account_id) {
             return Err(crate::mcp::messages::NOT_FOUND.into());
         }
-        let (original, _) = load_message(state, user_id, &r).await?;
+        let (original, _) = load_message(state, user_id, r).await?;
         if let Some(mid) = &original.message_id {
             in_reply_to = Some(mid.clone());
             references = original.references.clone();
