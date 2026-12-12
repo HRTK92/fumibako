@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
-use crate::cimd;
+use crate::auth::cimd;
+use crate::auth::token;
 use crate::server::{ACCESS_TTL, CODE_TTL, ClientIp, PendingAuthorization, REFRESH_TTL, Shared};
 use crate::store::{IssuedTokens, RedeemError};
-use crate::token;
 use crate::web;
 
 /// 唯一のスコープ。読み書きの区別はツールごとの承認で行う。

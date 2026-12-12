@@ -7,9 +7,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 
-use crate::accounts::{NewSecret, normalize_app_password, normalize_email};
+use crate::mail::accounts::{NewSecret, normalize_app_password, normalize_email};
+use crate::mail::provider::{AuthMethod, Provider};
 use crate::mail::{Credentials, Secret};
-use crate::provider::{AuthMethod, Provider};
 use crate::server::{ClientIp, OutlookPending, Shared};
 use crate::web::{current_user, error_page};
 
@@ -148,7 +148,7 @@ async fn outlook_start(
             "しばらく待ってからやり直してください。",
         );
     }
-    let verifier = crate::token::generate();
+    let verifier = crate::auth::token::generate();
     let st = state.outlook_pending.insert(OutlookPending {
         user_id: user.id,
         verifier: verifier.clone(),

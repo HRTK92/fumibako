@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::crypto::{DataKey, MasterKey, aad};
+use crate::mail::outlook::{OutlookOAuth, RefreshError};
+use crate::mail::provider::{AuthMethod, Provider};
 use crate::mail::{Credentials, Secret};
-use crate::outlook::{OutlookOAuth, RefreshError};
-use crate::provider::{AuthMethod, Provider};
 use crate::store::{MailAccount, Store};
 
 /// 暗号化する中身。

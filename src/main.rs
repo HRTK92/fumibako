@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand};
 use secrecy::SecretString;
 
 use fumibako::crypto;
+use fumibako::mail::provider::{self, AuthMethod, Provider};
 use fumibako::mail::{self, Credentials, Secret};
-use fumibako::provider::{self, AuthMethod, Provider};
 use fumibako::store::Invite;
 
 #[derive(Parser)]

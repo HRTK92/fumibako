@@ -1,11 +1,14 @@
 //! メールサーバーとの接続（IMAPでの取得、SMTPでの送信）。
 
+pub mod accounts;
 pub mod imap;
+pub mod outlook;
+pub mod provider;
 pub mod smtp;
 
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::provider::AuthMethod;
+use crate::mail::provider::AuthMethod;
 
 /// 1つのメールアカウントへの接続に必要な情報。
 #[derive(Debug, Clone)]

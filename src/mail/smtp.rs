@@ -9,7 +9,7 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use secrecy::ExposeSecret;
 
 use super::{Credentials, Secret};
-use crate::provider::SmtpSecurity;
+use crate::mail::provider::SmtpSecurity;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 

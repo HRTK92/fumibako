@@ -274,13 +274,13 @@ mod tests {
     fn authorize_url_has_pkce_and_scopes() {
         let o =
             OutlookOAuth::new("cid".into(), None, "consumers", "https://mail.example.com").unwrap();
-        let verifier = crate::token::generate();
+        let verifier = crate::auth::token::generate();
         let url = o.authorize_redirect("st", &verifier, None);
         let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
         assert!(url.path().starts_with("/consumers/"));
         assert_eq!(q["code_challenge_method"], "S256");
-        assert!(crate::token::pkce_s256_matches(
+        assert!(crate::auth::token::pkce_s256_matches(
             &verifier,
             &q["code_challenge"]
         ));

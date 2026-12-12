@@ -1,90 +1,41 @@
 //! OAuth 認可から MCP ツール呼び出しまでを、ルーターに直接リクエストを送って確かめる。
-//! パスキーの儀式はブラウザが要るので、ログイン済みのセッションを直接作って代わりにする。
 
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fumibako::cimd::{ClientMetadata, StaticMetadataSource};
-use fumibako::config::Config;
-use fumibako::crypto::MasterKey;
-use fumibako::server::{AppState, router};
-use fumibako::store::Store;
-use http_body_util::BodyExt;
+use common::{CLIENT_ID, ISSUER, REDIRECT, TestApp};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tower::ServiceExt;
 use url::Url;
 
-const ISSUER: &str = "https://mail.example.com";
-const CLIENT_ID: &str = "https://claude.ai/oauth/client-metadata.json";
-const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
 const VERIFIER: &str = "a-very-long-pkce-code-verifier-that-is-at-least-43-chars";
 
+/// 共通の `TestApp` に、この試験で使う OAuth の手順を足したもの。
 struct Harness {
-    app: Router,
-    state: Arc<AppState>,
+    t: TestApp,
+}
+
+impl std::ops::Deref for Harness {
+    type Target = TestApp;
+    fn deref(&self) -> &TestApp {
+        &self.t
+    }
 }
 
 impl Harness {
     fn new() -> Self {
-        let config =
-            Config::new(&ISSUER.parse().unwrap(), false, vec!["claude.ai".into()]).unwrap();
-        let cimd = StaticMetadataSource(vec![ClientMetadata {
-            client_id: CLIENT_ID.into(),
-            client_name: Some("Claude".into()),
-            redirect_uris: vec![REDIRECT.into()],
-            token_endpoint_auth_method: Some("none".into()),
-        }]);
-        let state = Arc::new(
-            AppState::new(
-                config,
-                Store::open_in_memory().unwrap(),
-                MasterKey::from_slice(&[1u8; 32]).unwrap(),
-                Box::new(cimd),
-            )
-            .unwrap(),
-        );
-        Self {
-            app: router(state.clone()),
-            state,
-        }
+        Self { t: TestApp::new() }
     }
 
-    /// ユーザーを作り、ログイン済みのセッションクッキーを返す。
     fn user_with_session(&self, id: &str, name: &str) -> String {
-        self.state.store.create_user(id, name, b"wrapped").unwrap();
-        let tok = self.state.store.create_session(id, 3600).unwrap();
-        format!("__Host-fumibako={tok}")
+        self.t.user(id, name)
     }
 
-    async fn send(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        let resp = self.app.clone().oneshot(req).await.unwrap();
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let body = resp
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec();
-        (status, headers, body)
-    }
-
-    async fn get(
-        &self,
-        uri: &str,
-        cookie: Option<&str>,
-    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        let mut b = Request::get(uri).header(header::HOST, "mail.example.com");
-        if let Some(c) = cookie {
-            b = b.header(header::COOKIE, c);
-        }
-        self.send(b.body(Body::empty()).unwrap()).await
+    async fn get(&self, uri: &str, cookie: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let r = self.t.get(uri, cookie).await;
+        (r.status, r.headers, r.body)
     }
 
     async fn post_form(
@@ -93,37 +44,14 @@ impl Harness {
         form: &[(&str, &str)],
         cookie: Option<&str>,
         origin: Option<&str>,
-    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form)
-            .finish();
-        let mut b = Request::post(uri)
-            .header(header::HOST, "mail.example.com")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-        if let Some(c) = cookie {
-            b = b.header(header::COOKIE, c);
-        }
-        if let Some(o) = origin {
-            b = b.header(header::ORIGIN, o);
-        }
-        self.send(b.body(Body::from(body)).unwrap()).await
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let r = self.t.post_form(uri, form, cookie, origin).await;
+        (r.status, r.headers, r.body)
     }
 
-    async fn mcp(
-        &self,
-        token: Option<&str>,
-        body: Value,
-    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        let mut b = Request::post("/mcp")
-            .header(header::HOST, "mail.example.com")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2025-06-18");
-        if let Some(t) = token {
-            b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
-        }
-        self.send(b.body(Body::from(body.to_string())).unwrap())
-            .await
+    async fn mcp(&self, token: Option<&str>, body: Value) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let r = self.t.mcp(token, body).await;
+        (r.status, r.headers, r.body)
     }
 
     /// 認可リクエストから同意までを進め、認可コードを返す。

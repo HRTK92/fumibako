@@ -1,5 +1,7 @@
 //! HTTPサーバーの組み立て。TLSはこのプロセスで終端する（ACMEのTLS-ALPN-01、80番は使わない）。
 
+pub mod ephemeral;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,14 +19,15 @@ use tokio_util::sync::CancellationToken;
 use webauthn_rs::prelude::{DiscoverableAuthentication, PasskeyRegistration, Uuid};
 use webauthn_rs::{Webauthn, WebauthnBuilder};
 
-use crate::accounts::{AccessTokenCache, AccountVerifier, Accounts, ImapVerifier};
-use crate::cimd::MetadataSource;
+use crate::auth::cimd::MetadataSource;
+use crate::auth::oauth;
 use crate::config::{Config, ServeArgs};
 use crate::crypto::MasterKey;
-use crate::ephemeral::{RateLimiter, TtlMap};
-use crate::outlook::OutlookOAuth;
+use crate::mail::accounts::{AccessTokenCache, AccountVerifier, Accounts, ImapVerifier};
+use crate::mail::outlook::OutlookOAuth;
 use crate::store::Store;
-use crate::{accounts_web, mcp, oauth, web};
+use crate::{mcp, web};
+use ephemeral::{RateLimiter, TtlMap};
 
 pub const ACCESS_TTL: i64 = 30 * 60;
 pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
@@ -143,7 +146,7 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .merge(oauth::routes())
         .merge(web::routes())
-        .merge(accounts_web::routes())
+        .merge(web::accounts::routes())
         .with_state(state.clone())
         .merge(mcp_routes)
         .layer(middleware::from_fn_with_state(
@@ -235,7 +238,7 @@ pub async fn serve(args: ServeArgs) -> Result<()> {
         .with_context(|| format!("creating {}", args.data_dir.display()))?;
     let store = Store::open(&args.data_dir.join("fumibako.db"))?;
     let master = crate::crypto::keyfile::load(&args.master_key_file)?;
-    let cimd = Box::new(crate::cimd::HttpMetadataSource::new()?);
+    let cimd = Box::new(crate::auth::cimd::HttpMetadataSource::new()?);
     let mut state = AppState::new(config.clone(), store, master, cimd)?;
     if let Some(client_id) = args.ms_client_id.clone().filter(|c| !c.trim().is_empty()) {
         let secret = match &args.ms_client_secret_file {

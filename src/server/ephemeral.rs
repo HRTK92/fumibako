@@ -23,7 +23,7 @@ impl<T: Clone> TtlMap<T> {
 
     /// 値を入れて、推測できないキーを返す。
     pub fn insert(&self, value: T) -> String {
-        let key = crate::token::generate();
+        let key = crate::auth::token::generate();
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (at, _)| at.elapsed() < self.ttl);
         if map.len() >= MAX_ENTRIES {

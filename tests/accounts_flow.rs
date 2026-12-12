@@ -1,32 +1,26 @@
 //! メールアカウントの追加・一覧・削除と、Outlook.com の連携を確かめる。
 //! IMAP の確認は偽物に差し替え、Microsoft のトークンエンドポイントは手元の偽サーバーで代わりにする。
 
+mod common;
+
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::Form;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use fumibako::accounts::AccountVerifier;
-use fumibako::cimd::StaticMetadataSource;
-use fumibako::config::Config;
-use fumibako::crypto::MasterKey;
+use common::{ISSUER, TestApp};
+use fumibako::mail::accounts::AccountVerifier;
+use fumibako::mail::outlook::OutlookOAuth;
+use fumibako::mail::provider::Provider;
 use fumibako::mail::{Credentials, Secret};
-use fumibako::outlook::OutlookOAuth;
-use fumibako::provider::Provider;
-use fumibako::server::{AppState, router};
-use fumibako::store::Store;
 use futures::future::BoxFuture;
-use http_body_util::BodyExt;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use tower::ServiceExt;
 
-const ISSUER: &str = "https://mail.example.com";
 const GOOD_PASSWORD: &str = "abcd efgh ijkl mnop";
 
 /// 決まったアプリパスワードと、決まったアクセストークンだけを通す。
@@ -92,55 +86,38 @@ async fn spawn_fake_microsoft(fake: FakeMicrosoft) -> String {
 }
 
 struct Harness {
-    app: Router,
-    state: Arc<AppState>,
+    t: TestApp,
+}
+
+impl std::ops::Deref for Harness {
+    type Target = TestApp;
+    fn deref(&self) -> &TestApp {
+        &self.t
+    }
 }
 
 impl Harness {
     async fn new(fake_ms: Option<FakeMicrosoft>) -> Self {
-        let config =
-            Config::new(&ISSUER.parse().unwrap(), false, vec!["claude.ai".into()]).unwrap();
-        let mut state = AppState::new(
-            config,
-            Store::open_in_memory().unwrap(),
-            MasterKey::from_slice(&[9u8; 32]).unwrap(),
-            Box::new(StaticMetadataSource(vec![])),
-        )
-        .unwrap();
-        state.verifier = Box::new(FakeVerifier);
-        if let Some(fake) = fake_ms {
-            let base = spawn_fake_microsoft(fake).await;
-            state.outlook = Some(
-                OutlookOAuth::with_endpoints(
-                    "ms-client".into(),
-                    None,
-                    format!("{base}/authorize").parse().unwrap(),
-                    format!("{base}/token").parse().unwrap(),
-                    format!("{ISSUER}/accounts/outlook/callback"),
-                )
-                .unwrap(),
-            );
-        }
-        let state = Arc::new(state);
-        Self {
-            app: router(state.clone()),
-            state,
-        }
-    }
-
-    fn user(&self, id: &str, name: &str) -> String {
-        let (_, wrapped) = self.state.master.new_data_key(id).unwrap();
-        self.state.store.create_user(id, name, &wrapped).unwrap();
-        let tok = self.state.store.create_session(id, 3600).unwrap();
-        format!("__Host-fumibako={tok}")
-    }
-
-    async fn send(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, String) {
-        let resp = self.app.clone().oneshot(req).await.unwrap();
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, headers, String::from_utf8_lossy(&body).into_owned())
+        let base = match fake_ms {
+            Some(fake) => Some(spawn_fake_microsoft(fake).await),
+            None => None,
+        };
+        let t = TestApp::with(|state| {
+            state.verifier = Box::new(FakeVerifier);
+            if let Some(base) = base {
+                state.outlook = Some(
+                    OutlookOAuth::with_endpoints(
+                        "ms-client".into(),
+                        None,
+                        format!("{base}/authorize").parse().unwrap(),
+                        format!("{base}/token").parse().unwrap(),
+                        format!("{ISSUER}/accounts/outlook/callback"),
+                    )
+                    .unwrap(),
+                );
+            }
+        });
+        Self { t }
     }
 
     async fn post(
@@ -148,56 +125,20 @@ impl Harness {
         uri: &str,
         form: &[(&str, &str)],
         cookie: &str,
-    ) -> (StatusCode, axum::http::HeaderMap, String) {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form)
-            .finish();
-        self.send(
-            Request::post(uri)
-                .header(header::HOST, "mail.example.com")
-                .header(header::ORIGIN, ISSUER)
-                .header(header::COOKIE, cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
+    ) -> (StatusCode, HeaderMap, String) {
+        let r = self.t.browser_post(uri, form, cookie).await;
+        (r.status, r.headers.clone(), r.text())
     }
 
-    async fn get(&self, uri: &str, cookie: &str) -> (StatusCode, axum::http::HeaderMap, String) {
-        self.send(
-            Request::get(uri)
-                .header(header::HOST, "mail.example.com")
-                .header(header::COOKIE, cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+    async fn get(&self, uri: &str, cookie: &str) -> (StatusCode, HeaderMap, String) {
+        let r = self.t.get(uri, Some(cookie)).await;
+        (r.status, r.headers.clone(), r.text())
     }
 
     /// OAuth を経ずにアクセストークンを作り、MCP の list_accounts を呼ぶ。
     async fn list_accounts(&self, user_id: &str) -> Value {
-        let grant = self.state.store.create_grant(user_id, "cid", "C").unwrap();
-        let t = self.state.store.issue_tokens(&grant, 60, 600).unwrap();
-        let (status, _, body) = self
-            .send(
-                Request::post("/mcp")
-                    .header(header::HOST, "mail.example.com")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::ACCEPT, "application/json, text/event-stream")
-                    .header("mcp-protocol-version", "2025-06-18")
-                    .header(header::AUTHORIZATION, format!("Bearer {}", t.access_token))
-                    .body(Body::from(
-                        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                               "params": {"name": "list_accounts", "arguments": {}}})
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let v: Value = serde_json::from_str(&body).unwrap();
-        v["result"]["structuredContent"].clone()
+        let token = self.t.access_token(user_id);
+        self.t.call_tool(&token, "list_accounts", json!({})).await["structuredContent"].clone()
     }
 }
 
@@ -330,7 +271,7 @@ async fn outlook_oauth_connects_and_refreshes() {
             .iter()
             .find(|f| f["grant_type"] == "authorization_code")
             .unwrap();
-        assert!(fumibako::token::pkce_s256_matches(
+        assert!(fumibako::auth::token::pkce_s256_matches(
             &exchange["code_verifier"],
             &q["code_challenge"]
         ));
