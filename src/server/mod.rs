@@ -24,8 +24,11 @@ use crate::auth::oauth;
 use crate::config::{Config, ServeArgs};
 use crate::crypto::MasterKey;
 use crate::mail::accounts::{AccessTokenCache, AccountVerifier, Accounts, ImapVerifier};
+use crate::mail::cache::BodyCache;
 use crate::mail::outlook::OutlookOAuth;
 use crate::mail::reader::{ImapReader, MailReader};
+use crate::mail::writer::{MailWriter, NetworkWriter};
+use crate::search::SearchIndex;
 use crate::store::Store;
 use crate::{mcp, web};
 use ephemeral::{RateLimiter, TtlMap};
@@ -50,6 +53,12 @@ pub struct PendingAuthorization {
 #[derive(Clone)]
 pub enum Ceremony {
     Login(DiscoverableAuthentication),
+    /// A passkey check for one approval, by one signed-in user.
+    Approval {
+        auth: DiscoverableAuthentication,
+        user_id: String,
+        approval_id: String,
+    },
     Register {
         reg: PasskeyRegistration,
         user_id: Uuid,
@@ -81,6 +90,14 @@ pub struct AppState {
     pub access_tokens: AccessTokenCache,
     pub verifier: Box<dyn AccountVerifier>,
     pub reader: Box<dyn MailReader>,
+    pub bodies: BodyCache,
+    pub search: SearchIndex,
+    pub writer: Box<dyn MailWriter>,
+    /// Accounts being synced right now.
+    pub syncing: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Whether to start syncs in the background (after adding an account, before a search).
+    /// Tests turn it off and sync explicitly.
+    pub auto_sync: bool,
 }
 
 pub type Shared = Arc<AppState>;
@@ -111,6 +128,11 @@ impl AppState {
             access_tokens: AccessTokenCache::default(),
             verifier: Box::new(ImapVerifier),
             reader: Box::new(ImapReader),
+            bodies: BodyCache::in_memory()?,
+            search: SearchIndex::in_memory()?,
+            writer: Box::new(NetworkWriter),
+            syncing: Default::default(),
+            auto_sync: true,
         })
     }
 
@@ -243,6 +265,8 @@ pub async fn serve(args: ServeArgs) -> Result<()> {
     let master = crate::crypto::keyfile::load(&args.master_key_file)?;
     let cimd = Box::new(crate::auth::cimd::HttpMetadataSource::new()?);
     let mut state = AppState::new(config.clone(), store, master, cimd)?;
+    state.bodies = BodyCache::open(&args.data_dir.join("cache.db"))?;
+    state.search = SearchIndex::on_disk(&args.data_dir.join("index"))?;
     if let Some(client_id) = args.ms_client_id.clone().filter(|c| !c.trim().is_empty()) {
         let secret = match &args.ms_client_secret_file {
             Some(path) => Some(secrecy::SecretString::from(
@@ -272,9 +296,14 @@ pub async fn serve(args: ServeArgs) -> Result<()> {
                 if let Err(e) = state.store.purge_expired() {
                     tracing::warn!(error = %e, "purging expired rows");
                 }
+                if let Err(e) = state.bodies.purge_expired() {
+                    tracing::warn!(error = %e, "purging the body cache");
+                }
             }
         });
     }
+
+    tokio::spawn(crate::sync::background(state.clone()));
 
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let shutdown = CancellationToken::new();

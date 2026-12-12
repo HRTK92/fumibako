@@ -1,11 +1,13 @@
 //! Connections to mail servers (fetching with IMAP, sending with SMTP).
 
 pub mod accounts;
+pub mod cache;
 pub mod imap;
 pub mod outlook;
 pub mod provider;
 pub mod reader;
 pub mod smtp;
+pub mod writer;
 
 use secrecy::{ExposeSecret, SecretString};
 

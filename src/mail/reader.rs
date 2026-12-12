@@ -54,29 +54,73 @@ pub struct Listing {
     pub messages: Vec<MessageSummary>,
 }
 
-/// One message's contents.
-#[derive(Debug, Clone, Default)]
+/// One message's contents. Also what the body cache stores (attachment contents are never kept).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FullMessage {
     pub subject: Option<String>,
     pub from: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
+    #[serde(default)]
+    pub reply_to: Vec<String>,
     pub date: Option<String>,
+    /// UNIX time of `date`; 0 when unknown.
+    #[serde(default)]
+    pub timestamp: i64,
     pub message_id: Option<String>,
+    /// The References header plus In-Reply-To, oldest first. Used to thread replies.
+    #[serde(default)]
+    pub references: Vec<String>,
+    /// Bare lowercase addresses of everyone in From, To, Cc and Reply-To.
+    #[serde(default)]
+    pub participants: Vec<String>,
     /// Text body. HTML-only messages are converted to text.
     pub text: String,
     pub attachments: Vec<AttachmentInfo>,
     pub unread: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttachmentInfo {
     pub name: Option<String>,
     pub content_type: String,
     pub size: usize,
 }
 
+/// What a folder holds within the sync window.
+#[derive(Debug, Clone, Default)]
+pub struct FolderSnapshot {
+    pub uid_validity: u32,
+    pub uids: Vec<u32>,
+}
+
 pub trait MailReader: Send + Sync {
+    /// UIDs of messages that arrived on or after `since` (UNIX time).
+    fn snapshot<'a>(
+        &'a self,
+        provider: Provider,
+        creds: &'a Credentials,
+        folder: &'a str,
+        since: i64,
+    ) -> BoxFuture<'a, Result<FolderSnapshot>>;
+
+    /// Fetches messages for indexing. Bodies of very large messages are skipped (headers only).
+    /// Missing UIDs are left out of the result.
+    fn fetch_many<'a>(
+        &'a self,
+        provider: Provider,
+        creds: &'a Credentials,
+        folder: &'a str,
+        uid_validity: u32,
+        uids: &'a [u32],
+    ) -> BoxFuture<'a, Result<Vec<(u32, FullMessage)>>>;
+
+    fn folders<'a>(
+        &'a self,
+        provider: Provider,
+        creds: &'a Credentials,
+    ) -> BoxFuture<'a, Result<Vec<imap::Folder>>>;
+
     fn list<'a>(
         &'a self,
         provider: Provider,
@@ -100,6 +144,71 @@ pub trait MailReader: Send + Sync {
 pub struct ImapReader;
 
 impl MailReader for ImapReader {
+    fn snapshot<'a>(
+        &'a self,
+        provider: Provider,
+        creds: &'a Credentials,
+        folder: &'a str,
+        since: i64,
+    ) -> BoxFuture<'a, Result<FolderSnapshot>> {
+        Box::pin(within_timeout(provider, async move {
+            let mut session = open(provider, creds).await?;
+            let result = async {
+                let state = imap::examine(&mut session, folder).await?;
+                let uids = if state.exists == 0 {
+                    Vec::new()
+                } else {
+                    session
+                        .uid_search(format!("SINCE {}", crate::time::imap_date(since)))
+                        .await
+                        .context("IMAP UID SEARCH SINCE")?
+                        .into_iter()
+                        .collect()
+                };
+                Ok(FolderSnapshot {
+                    uid_validity: state.uid_validity,
+                    uids,
+                })
+            }
+            .await;
+            let _ = session.logout().await;
+            result
+        }))
+    }
+
+    fn fetch_many<'a>(
+        &'a self,
+        provider: Provider,
+        creds: &'a Credentials,
+        folder: &'a str,
+        uid_validity: u32,
+        uids: &'a [u32],
+    ) -> BoxFuture<'a, Result<Vec<(u32, FullMessage)>>> {
+        Box::pin(async move {
+            tokio::time::timeout(BATCH_TIMEOUT, async {
+                let mut session = open(provider, creds).await?;
+                let result = fetch_batch(&mut session, folder, uid_validity, uids).await;
+                let _ = session.logout().await;
+                result
+            })
+            .await
+            .map_err(|_| anyhow!("{} did not respond in time", provider.endpoints().imap_host))?
+        })
+    }
+
+    fn folders<'a>(
+        &'a self,
+        provider: Provider,
+        creds: &'a Credentials,
+    ) -> BoxFuture<'a, Result<Vec<imap::Folder>>> {
+        Box::pin(within_timeout(provider, async move {
+            let mut session = open(provider, creds).await?;
+            let result = imap::list_folders(&mut session).await;
+            let _ = session.logout().await;
+            result
+        }))
+    }
+
     fn list<'a>(
         &'a self,
         provider: Provider,
@@ -254,6 +363,79 @@ async fn fetch_message(
     Ok(Some(message))
 }
 
+/// Time limit for fetching one batch of messages for indexing.
+const BATCH_TIMEOUT: Duration = Duration::from_secs(180);
+/// Bodies of larger messages are not fetched for indexing (headers only).
+const INDEX_BODY_MAX_BYTES: u32 = 2 * 1024 * 1024;
+
+async fn fetch_batch(
+    session: &mut ImapSession,
+    folder: &str,
+    uid_validity: u32,
+    uids: &[u32],
+) -> Result<Vec<(u32, FullMessage)>> {
+    let state = imap::examine(session, folder).await?;
+    if state.uid_validity != uid_validity || uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let meta: Vec<Fetch> = session
+        .uid_fetch(uid_set(uids), "(UID FLAGS INTERNALDATE RFC822.SIZE)")
+        .await
+        .context("IMAP UID FETCH")?
+        .try_collect()
+        .await
+        .context("IMAP UID FETCH")?;
+    let wanted: std::collections::HashSet<u32> = uids.iter().copied().collect();
+    let mut small = Vec::new();
+    let mut large = Vec::new();
+    let mut info = std::collections::HashMap::new();
+    for f in &meta {
+        let Some(uid) = f.uid.filter(|u| wanted.contains(u)) else {
+            continue;
+        };
+        let internal = f.internal_date().map(|d| (d.to_rfc3339(), d.timestamp()));
+        info.insert(uid, (flags(f).0, internal));
+        if f.size.unwrap_or(0) <= INDEX_BODY_MAX_BYTES {
+            small.push(uid);
+        } else {
+            large.push(uid);
+        }
+    }
+    let mut out = Vec::with_capacity(info.len());
+    for (set, item) in [(small, "BODY.PEEK[]"), (large, "BODY.PEEK[HEADER]")] {
+        if set.is_empty() {
+            continue;
+        }
+        let fetches: Vec<Fetch> = session
+            .uid_fetch(uid_set(&set), format!("(UID {item})"))
+            .await
+            .context("IMAP UID FETCH")?
+            .try_collect()
+            .await
+            .context("IMAP UID FETCH")?;
+        for f in &fetches {
+            let Some(uid) = f.uid.filter(|u| info.contains_key(u)) else {
+                continue;
+            };
+            let Some(raw) = f.body().or_else(|| f.header()) else {
+                continue;
+            };
+            let Ok(mut m) = parse_message(raw) else {
+                tracing::debug!(uid, "skipping an unparsable message");
+                continue;
+            };
+            let (unread, internal) = info[&uid].clone();
+            m.unread = unread;
+            if let Some((date, ts)) = internal {
+                m.date = Some(date);
+                m.timestamp = ts;
+            }
+            out.push((uid, m));
+        }
+    }
+    Ok(out)
+}
+
 fn flags(f: &Fetch) -> (bool, bool) {
     let mut seen = false;
     let mut flagged = false;
@@ -344,13 +526,39 @@ pub(crate) fn parse_message(raw: &[u8]) -> Result<FullMessage> {
             size: p.len(),
         })
         .collect();
+    let mut references: Vec<String> = m
+        .references()
+        .as_text_list()
+        .map(|l| l.iter().map(|r| r.to_string()).collect())
+        .unwrap_or_default();
+    if let Some(irt) = m.in_reply_to().as_text_list() {
+        for r in irt {
+            if !references.iter().any(|x| x == r) {
+                references.push(r.to_string());
+            }
+        }
+    }
+    let mut participants: Vec<String> = [m.from(), m.to(), m.cc(), m.reply_to()]
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a.iter())
+        .filter_map(|a| a.address())
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    participants.sort();
+    participants.dedup();
     Ok(FullMessage {
         subject: m.subject().map(str::to_owned),
         from: m.from().and_then(Address::first).map(format_addr),
         to: list(m.to()),
         cc: list(m.cc()),
+        reply_to: list(m.reply_to()),
         date: m.date().map(|d| d.to_rfc3339()),
+        timestamp: m.date().map_or(0, |d| d.to_timestamp()),
         message_id: m.message_id().map(str::to_owned),
+        references,
+        participants,
         text,
         attachments,
         unread: false,
@@ -375,6 +583,17 @@ pub fn truncate_chars(text: &mut String, max_chars: usize) -> bool {
         }
         None => false,
     }
+}
+
+/// `Name <a@b>` or `a@b` to a lowercase `a@b`.
+pub fn bare_address(s: &str) -> Option<String> {
+    let s = s.trim();
+    let a = match (s.rfind('<'), s.rfind('>')) {
+        (Some(a), Some(b)) if a < b => &s[a + 1..b],
+        _ if s.contains('@') => s,
+        _ => return None,
+    };
+    Some(a.trim().to_ascii_lowercase())
 }
 
 #[cfg(test)]

@@ -3,24 +3,34 @@
 {% block content %}
 <h1>{{ user_name }} さん</h1>
 
+{% if !approvals.is_empty() %}
+<section class="notice">
+<h2>承認待ち</h2>
+<ul>
+{% for a in approvals %}<li><a href="/approvals/{{ a.id }}">{{ a.kind }}</a>（{{ a.created }}）</li>{% endfor %}
+</ul>
+</section>
+{% endif %}
+
 <section>
 <h2>メールアカウント</h2>
 {% if accounts.is_empty() %}
 <p>まだありません。下から追加してください。</p>
 {% else %}
 <table>
-<thead><tr><th>サービス</th><th>アドレス</th><th>追加</th><th></th></tr></thead>
+<thead><tr><th>サービス</th><th>アドレス</th><th>同期</th><th></th></tr></thead>
 <tbody>
 {% for a in accounts %}
 <tr>
 <td>{{ a.service }}</td>
 <td>{{ a.email }}{% if let Some(err) = a.error %}<br><span class="status error">{{ err }}</span>{% endif %}</td>
-<td>{{ a.created }}</td>
+<td class="note">{{ a.sync }}</td>
 <td><form method="post" action="/accounts/delete"><input type="hidden" name="id" value="{{ a.id }}"><button type="submit" class="secondary small">削除</button></form></td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
+<form method="post" action="/account/sync"><button type="submit" class="secondary small">今すぐ同期</button></form>
 {% endif %}
 
 <details class="add">
@@ -43,6 +53,18 @@
 <form method="post" action="/accounts/outlook/start"><button type="submit" class="secondary">Outlook.com を接続</button></form>
 {% endif %}
 <p class="note">認証情報はあなた専用の鍵で暗号化して保存します。</p>
+</section>
+
+<section>
+<h2>検索と本文キャッシュ</h2>
+<form method="post" action="/account/settings">
+<label for="sync_months">検索の対象にする期間（か月）</label>
+<input id="sync_months" name="sync_months" type="number" min="1" max="120" value="{{ sync_months }}">
+<label><input type="checkbox" name="disk_cache" value="1" {% if disk_cache %}checked{% endif %}> 直近 30 日の本文を暗号化してディスクに保存する（表示が速くなります）</label>
+<button type="submit" class="secondary">保存</button>
+</form>
+<p class="note">ディスクの本文キャッシュ: {{ cache_entries }} 件、{{ cache_mb }} MB。オフにすると全て消します。</p>
+<form method="post" action="/account/cache/clear"><button type="submit" class="secondary small">本文キャッシュを全て消す</button></form>
 </section>
 
 <section>
@@ -82,6 +104,21 @@
 </tbody>
 </table>
 {% endif %}
+</section>
+
+<section>
+<h2>操作の記録</h2>
+{% if audit.is_empty() %}
+<p>まだありません。</p>
+{% else %}
+<table>
+<thead><tr><th>日時</th><th>操作</th><th>件数</th><th>結果</th></tr></thead>
+<tbody>
+{% for e in audit %}<tr><td>{{ e.at }}</td><td>{{ e.action }}</td><td>{{ e.count }}</td><td>{{ e.outcome }}</td></tr>{% endfor %}
+</tbody>
+</table>
+{% endif %}
+<p class="note">メールの内容は記録しません。</p>
 </section>
 
 <form method="post" action="/logout"><button type="submit" class="secondary">ログアウト</button></form>

@@ -88,6 +88,7 @@ async fn add_app_password_account(
     ) {
         Ok(id) => {
             tracing::info!(user = %user.id, account = %id, %provider, "mail account added");
+            crate::sync::spawn(&state, &user.id, &id);
             Redirect::to("/").into_response()
         }
         Err(e) => {
@@ -114,10 +115,12 @@ async fn delete_account(
         return Redirect::to("/").into_response();
     };
     match state.accounts().delete(&user.id, &f.id) {
-        Ok(_) => {
+        Ok(true) => {
+            forget_account(&state, &user.id, &f.id);
             tracing::info!(user = %user.id, account = %f.id, "mail account removed");
             Redirect::to("/").into_response()
         }
+        Ok(false) => Redirect::to("/").into_response(),
         Err(e) => {
             tracing::error!(error = %e, "deleting mail account");
             error_page(
@@ -248,6 +251,7 @@ async fn outlook_callback(
                 .access_tokens
                 .put(&id, tokens.access_token, tokens.expires_in);
             tracing::info!(user = %user.id, account = %id, "Outlook account connected");
+            crate::sync::spawn(&state, &user.id, &id);
             Redirect::to("/").into_response()
         }
         Err(e) => {
@@ -257,5 +261,21 @@ async fn outlook_callback(
                 "内部エラーが起きました。",
             )
         }
+    }
+}
+
+/// Drops a removed account's messages from the search index and the body cache.
+pub(crate) fn forget_account(state: &crate::server::AppState, user_id: &str, account_id: &str) {
+    let index = state.search.user(user_id).and_then(|u| {
+        u.write(|b| {
+            b.delete_account(account_id);
+            Ok(())
+        })
+    });
+    if let Err(e) = index {
+        tracing::warn!(error = %e, "removing an account from the index");
+    }
+    if let Err(e) = state.bodies.remove_account(user_id, account_id) {
+        tracing::warn!(error = %e, "removing an account from the body cache");
     }
 }

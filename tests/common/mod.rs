@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod fake_mail;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -75,6 +77,7 @@ impl TestApp {
             Box::new(cimd),
         )
         .unwrap();
+        state.auto_sync = false;
         configure(&mut state);
         let state = Arc::new(state);
         Self {
@@ -184,5 +187,194 @@ impl TestApp {
         let v = r.json();
         assert!(v.get("error").is_none(), "JSON-RPC error: {v}");
         v["result"].clone()
+    }
+}
+
+/// Alice has Gmail, iCloud and Outlook.com accounts; Bob has Gmail. All on one fake mail server.
+pub struct MailFixture {
+    pub t: TestApp,
+    pub mail: fake_mail::FakeMail,
+    pub token: String,
+    pub bob_token: String,
+    pub alice_cookie: String,
+    pub bob_cookie: String,
+    pub gmail: String,
+    pub icloud: String,
+    pub outlook: String,
+    pub bob_gmail: String,
+}
+
+pub const GMAIL: &str = "alice@gmail.com";
+pub const ICLOUD: &str = "alice@icloud.com";
+pub const OUTLOOK: &str = "alice@outlook.com";
+pub const BOB: &str = "bob@gmail.com";
+
+/// A time `days` days ago (inside the default 12-month sync window).
+pub fn days_ago(days: i64) -> i64 {
+    fumibako::auth::token::now() - days * 86_400
+}
+
+impl MailFixture {
+    pub fn new() -> Self {
+        use fake_mail::Msg;
+        use fumibako::mail::accounts::NewSecret;
+        use fumibako::mail::provider::Provider;
+        use secrecy::SecretString;
+
+        let mail = fake_mail::FakeMail::default();
+        {
+            let mut w = mail.world();
+            for e in [GMAIL, ICLOUD, OUTLOOK, BOB] {
+                w.add_mailbox(e);
+            }
+            w.deliver(
+                GMAIL,
+                "INBOX",
+                Msg::new(
+                    "g-old",
+                    "Tanaka <tanaka@example.jp>",
+                    "古い連絡です。",
+                    days_ago(9),
+                ),
+            );
+            w.deliver(
+                GMAIL,
+                "INBOX",
+                Msg::new(
+                    "g-unread",
+                    "Sato <sato@example.jp>",
+                    "請求書を送ります。",
+                    days_ago(7),
+                )
+                .unread(),
+            );
+            w.deliver(
+                GMAIL,
+                "INBOX",
+                Msg::new(
+                    "g-new",
+                    "Tanaka <tanaka@example.jp>",
+                    "来週の会議について。",
+                    days_ago(1),
+                )
+                .message_id("g-new@example.jp"),
+            );
+            w.deliver(
+                ICLOUD,
+                "INBOX",
+                Msg::new(
+                    "i-old",
+                    "Apple <news@apple.example>",
+                    "News letter",
+                    days_ago(8),
+                ),
+            );
+            w.deliver(
+                ICLOUD,
+                "INBOX",
+                Msg::new(
+                    "i-unread",
+                    "Mom <mom@example.jp>",
+                    "週末に帰ってきますか",
+                    days_ago(2),
+                )
+                .unread(),
+            );
+            w.deliver(
+                OUTLOOK,
+                "INBOX",
+                Msg::new(
+                    "o-unread",
+                    "Boss <boss@corp.example>",
+                    "Quarterly report draft",
+                    days_ago(4),
+                )
+                .unread(),
+            );
+            // Alice wrote to Tanaka once, so Tanaka is a known correspondent.
+            w.deliver(
+                OUTLOOK,
+                "Sent",
+                Msg::new("Re: 打ち合わせ", OUTLOOK, "了解しました。", days_ago(5))
+                    .to(&["Tanaka <tanaka@example.jp>"]),
+            );
+            w.deliver(
+                BOB,
+                "INBOX",
+                Msg::new(
+                    "bob-secret",
+                    "Carol <carol@example.jp>",
+                    "ボブだけの秘密の請求書",
+                    days_ago(1),
+                )
+                .unread(),
+            );
+        }
+        let t = TestApp::with(|state| {
+            state.reader = Box::new(mail.clone());
+            state.writer = Box::new(mail.clone());
+        });
+        let alice_cookie = t.user("alice", "Alice");
+        let bob_cookie = t.user("bob", "Bob");
+        let pw = || NewSecret::AppPassword(SecretString::from("abcdefghijklmnop"));
+        let acc = t.state.accounts();
+        let gmail = acc.save("alice", Provider::Gmail, GMAIL, &pw()).unwrap();
+        let icloud = acc.save("alice", Provider::ICloud, ICLOUD, &pw()).unwrap();
+        // Put an Outlook access token in the cache to avoid refreshing.
+        let outlook = acc
+            .save(
+                "alice",
+                Provider::Outlook,
+                OUTLOOK,
+                &NewSecret::OAuthRefresh(SecretString::from("rt")),
+            )
+            .unwrap();
+        t.state.access_tokens.put(
+            &outlook,
+            SecretString::from("at-1"),
+            std::time::Duration::from_secs(3600),
+        );
+        let bob_gmail = acc.save("bob", Provider::Gmail, BOB, &pw()).unwrap();
+        let token = t.access_token("alice");
+        let bob_token = t.access_token("bob");
+        Self {
+            t,
+            mail,
+            token,
+            bob_token,
+            alice_cookie,
+            bob_cookie,
+            gmail,
+            icloud,
+            outlook,
+            bob_gmail,
+        }
+    }
+
+    /// Syncs every account of both users.
+    pub async fn sync_all(&self) {
+        for (user, account) in self.t.state.store.all_mail_accounts().unwrap() {
+            fumibako::sync::sync_account(&self.t.state, &user, &account)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Calls a tool as Alice and returns its structured result, failing on a tool error.
+    pub async fn ok(&self, name: &str, args: Value) -> Value {
+        let r = self.t.call_tool(&self.token, name, args).await;
+        assert_ne!(r["isError"], json!(true), "{r}");
+        r["structuredContent"].clone()
+    }
+
+    /// Calls a tool with the given token and returns the error text, failing if it succeeded.
+    pub async fn err_as(&self, token: &str, name: &str, args: Value) -> String {
+        let r = self.t.call_tool(token, name, args).await;
+        assert_eq!(r["isError"], json!(true), "{r}");
+        r["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    pub async fn err(&self, name: &str, args: Value) -> String {
+        self.err_as(&self.token, name, args).await
     }
 }

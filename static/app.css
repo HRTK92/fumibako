@@ -27,3 +27,9 @@ select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border
 input[type=email], input[type=password] { font: inherit; width: 100%; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); }
 details.add { margin: 16px 0; }
 details.add summary { cursor: pointer; color: var(--accent); }
+pre.body { white-space: pre-wrap; word-break: break-word; font: inherit; background: var(--warn-bg); border-radius: 8px; padding: 12px 16px; }
+table.mail th { width: 5em; }
+form.inline { display: inline; }
+.state { font-weight: 600; }
+.ok { color: #1a7f37; }
+input[type=number] { font: inherit; width: 6em; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); }

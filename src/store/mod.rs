@@ -8,7 +8,9 @@ use std::sync::{Mutex, MutexGuard};
 
 mod mail;
 mod oauth;
+mod settings;
 mod users;
+mod writes;
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -17,7 +19,9 @@ use crate::auth::token::now;
 
 pub use mail::MailAccount;
 pub use oauth::{AccessContext, AuthCode, GrantInfo, IssuedTokens, RedeemError};
+pub use settings::{SyncStatus, UserSettings};
 pub use users::{Invite, PasskeyInfo, User};
+pub use writes::{Approval, ApprovalStatus, AuditEntry, StoredDraft};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -86,6 +90,53 @@ CREATE TABLE IF NOT EXISTS mail_accounts (
     UNIQUE (user_id, provider, email)
 );
 CREATE INDEX IF NOT EXISTS mail_accounts_user ON mail_accounts(user_id);
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    disk_cache    INTEGER NOT NULL DEFAULT 1,
+    sync_months   INTEGER NOT NULL DEFAULT 12
+);
+CREATE TABLE IF NOT EXISTS sync_status (
+    account_id    TEXT PRIMARY KEY REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    started_at    INTEGER,
+    finished_at   INTEGER,
+    indexed       INTEGER NOT NULL DEFAULT 0,
+    pending       INTEGER NOT NULL DEFAULT 0,
+    error         TEXT
+);
+CREATE TABLE IF NOT EXISTS drafts (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    account_id    TEXT NOT NULL REFERENCES mail_accounts(id) ON DELETE CASCADE,
+    blob          BLOB NOT NULL,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    sent_at       INTEGER
+);
+CREATE INDEX IF NOT EXISTS drafts_user ON drafts(user_id);
+CREATE TABLE IF NOT EXISTS approvals (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL,
+    blob          BLOB NOT NULL,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    status        TEXT NOT NULL,
+    decided_at    INTEGER,
+    result        TEXT
+);
+CREATE INDEX IF NOT EXISTS approvals_user ON approvals(user_id);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at            INTEGER NOT NULL,
+    action        TEXT NOT NULL,
+    account_id    TEXT,
+    count         INTEGER NOT NULL,
+    outcome       TEXT NOT NULL,
+    detail        TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_user_at ON audit_log(user_id, at);
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     token_hash    BLOB PRIMARY KEY,
     grant_id      TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
@@ -133,6 +184,9 @@ impl Store {
              DELETE FROM access_tokens WHERE expires_at <= {t};
              DELETE FROM refresh_tokens WHERE expires_at <= {t};
              DELETE FROM invites WHERE expires_at <= {t};
+             DELETE FROM drafts WHERE expires_at <= {t};
+             DELETE FROM approvals WHERE expires_at <= {t} - 86400;
+             DELETE FROM audit_log WHERE at <= {t} - 31536000;
              PRAGMA wal_checkpoint(TRUNCATE);"
         ))?;
         Ok(())

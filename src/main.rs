@@ -184,6 +184,13 @@ async fn main() -> Result<()> {
             if !admin.store()?.delete_user(&user)? {
                 bail!("no such user: {user}");
             }
+            // The index and the body cache are rebuildable, but they hold the user's mail.
+            fumibako::mail::cache::BodyCache::open(&admin.data_dir.join("cache.db"))?
+                .remove_user(&user)?;
+            let index_dir = admin.data_dir.join("index").join(&user);
+            if user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && index_dir.exists() {
+                std::fs::remove_dir_all(&index_dir)?;
+            }
             eprintln!("deleted user {user}");
             Ok(())
         }

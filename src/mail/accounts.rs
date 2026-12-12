@@ -4,7 +4,7 @@
 //! Decrypted values are zeroized in memory and never logged.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -43,7 +43,8 @@ pub enum NewSecret {
     OAuthRefresh(SecretString),
 }
 
-fn data_key(store: &Store, master: &MasterKey, user_id: &str) -> Result<DataKey> {
+/// Unwraps the user's data key.
+pub fn data_key(store: &Store, master: &MasterKey, user_id: &str) -> Result<DataKey> {
     let user = store
         .user(user_id)?
         .ok_or_else(|| anyhow!("no such user"))?;
@@ -140,6 +141,9 @@ impl AccountVerifier for ImapVerifier {
 #[derive(Default)]
 pub struct AccessTokenCache {
     inner: Mutex<HashMap<String, (Instant, SecretString)>>,
+    /// One refresh per account at a time, so concurrent callers don't race on a rotating
+    /// refresh token.
+    refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AccessTokenCache {
@@ -163,6 +167,17 @@ impl AccessTokenCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(account_id);
+    }
+
+    async fn refresh_lock(&self, account_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .refreshing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(account_id.to_owned())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
     }
 }
 
@@ -238,10 +253,23 @@ impl Accounts<'_> {
         if let Some(t) = self.tokens.get(&account.id) {
             return Ok(t);
         }
+        let _guard = self.tokens.refresh_lock(&account.id).await;
+        // Another caller may have refreshed (and rotated the refresh token) while we waited.
+        if let Some(t) = self.tokens.get(&account.id) {
+            return Ok(t);
+        }
+        let current = self
+            .store
+            .mail_account(&account.user_id, &account.id)?
+            .ok_or_else(|| anyhow!("アカウントが見つかりません。"))?;
+        let refresh_token = match &decrypt(dek, &current)? {
+            StoredSecret::OAuthRefresh { refresh_token } => refresh_token.clone(),
+            _ => refresh_token.to_owned(),
+        };
         let outlook = self
             .outlook
             .ok_or_else(|| anyhow!("Outlook連携が設定されていません。"))?;
-        let refresh = SecretString::from(refresh_token.to_owned());
+        let refresh = SecretString::from(refresh_token);
         let tokens = match outlook.refresh(&refresh).await {
             Ok(t) => t,
             Err(RefreshError::ReauthRequired) => {
