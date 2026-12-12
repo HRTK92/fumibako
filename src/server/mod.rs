@@ -25,6 +25,7 @@ use crate::config::{Config, ServeArgs};
 use crate::crypto::MasterKey;
 use crate::mail::accounts::{AccessTokenCache, AccountVerifier, Accounts, ImapVerifier};
 use crate::mail::outlook::OutlookOAuth;
+use crate::mail::reader::{ImapReader, MailReader};
 use crate::store::Store;
 use crate::{mcp, web};
 use ephemeral::{RateLimiter, TtlMap};
@@ -79,6 +80,7 @@ pub struct AppState {
     pub outlook_pending: TtlMap<OutlookPending>,
     pub access_tokens: AccessTokenCache,
     pub verifier: Box<dyn AccountVerifier>,
+    pub reader: Box<dyn MailReader>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -108,6 +110,7 @@ impl AppState {
             outlook_pending: TtlMap::new(Duration::from_secs(600)),
             access_tokens: AccessTokenCache::default(),
             verifier: Box::new(ImapVerifier),
+            reader: Box::new(ImapReader),
         })
     }
 

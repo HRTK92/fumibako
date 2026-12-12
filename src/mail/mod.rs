@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod imap;
 pub mod outlook;
 pub mod provider;
+pub mod reader;
 pub mod smtp;
 
 use secrecy::{ExposeSecret, SecretString};

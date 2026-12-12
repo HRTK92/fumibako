@@ -206,27 +206,12 @@ pub async fn recent_headers(
 
 /// RFC 2047 などの文字コードは mail-parser に任せる（ISO-2022-JPの件名もここで戻る）。
 pub(crate) fn parse_header_summary(uid: u32, raw: &[u8]) -> HeaderSummary {
-    let parsed = mail_parser::MessageParser::default().parse_headers(raw);
-    let (subject, from, date) = match &parsed {
-        Some(m) => (
-            m.subject().map(str::to_owned),
-            m.from()
-                .and_then(|a| a.first())
-                .map(|addr| match (addr.name(), addr.address()) {
-                    (Some(n), Some(a)) => format!("{n} <{a}>"),
-                    (None, Some(a)) => a.to_owned(),
-                    (Some(n), None) => n.to_owned(),
-                    (None, None) => String::new(),
-                }),
-            m.date().map(|d| d.to_rfc3339()),
-        ),
-        None => (None, None, None),
-    };
+    let s = super::reader::summarize(uid, raw, None, false, false);
     HeaderSummary {
         uid,
-        subject,
-        from,
-        date,
+        subject: s.subject,
+        from: s.from,
+        date: s.date,
     }
 }
 
