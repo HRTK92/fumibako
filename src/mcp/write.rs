@@ -97,7 +97,7 @@ pub async fn send_draft(
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct MessagesParams {
-    /// Message ids from list_messages or search_messages (at most 100).
+    /// Message ids from list_messages or search_messages.
     pub ids: Vec<String>,
 }
 

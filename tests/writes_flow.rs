@@ -4,7 +4,6 @@ mod common;
 
 use common::fake_mail::Msg;
 use common::{GMAIL, ICLOUD, MailFixture, days_ago};
-use fumibako::actions;
 use serde_json::{Value, json};
 
 async fn draft(f: &MailFixture, args: Value) -> Value {
@@ -157,54 +156,31 @@ async fn drafts_and_accounts_are_per_user() {
 }
 
 #[tokio::test]
-async fn send_limits_are_enforced() {
+async fn many_sends_in_a_row_are_not_limited() {
     let f = MailFixture::new();
-    for _ in 0..actions::SENDS_PER_HOUR {
-        f.t.state
-            .store
-            .audit("alice", "send", Some(&f.gmail), 1, "ok", None)
-            .unwrap();
+    for i in 0..60 {
+        let d = draft(
+            &f,
+            json!({"account_id": f.gmail, "to": ["tanaka@example.jp"], "body": format!("#{i}")}),
+        )
+        .await;
+        f.ok("send_draft", json!({"draft_id": d["draft_id"]})).await;
     }
-    let d = draft(
-        &f,
-        json!({"account_id": f.gmail, "to": ["tanaka@example.jp"], "body": "again"}),
-    )
-    .await;
-    let err = f
-        .err("send_draft", json!({"draft_id": d["draft_id"]}))
-        .await;
-    assert!(err.contains("last hour"), "{err}");
-    assert!(f.mail.world().sent.is_empty());
-    // Bob's limit is his own
-    let d =
-        f.t.call_tool(
-            &f.bob_token,
-            "create_draft",
-            json!({"account_id": f.bob_gmail, "to": ["carol@example.jp"], "body": "x"}),
-        )
-        .await;
-    let r =
-        f.t.call_tool(
-            &f.bob_token,
-            "send_draft",
-            json!({"draft_id": d["structuredContent"]["draft_id"]}),
-        )
-        .await;
-    assert_ne!(r["isError"], json!(true), "{r}");
+    assert_eq!(f.mail.world().sent.len(), 60);
+    // Many recipients on one message are fine too
+    let many: Vec<String> = (0..30).map(|i| format!("p{i}@example.com")).collect();
+    let d = draft(&f, json!({"account_id": f.gmail, "to": many, "body": "x"})).await;
+    f.ok("send_draft", json!({"draft_id": d["draft_id"]})).await;
+    assert_eq!(f.mail.world().sent[60].recipients.len(), 30);
 }
 
 #[tokio::test]
 async fn draft_validation() {
     let f = MailFixture::new();
-    let many: Vec<String> = (0..21).map(|i| format!("p{i}@example.com")).collect();
     for (args, want) in [
         (
             json!({"account_id": f.gmail, "body": "x"}),
             "at least one recipient",
-        ),
-        (
-            json!({"account_id": f.gmail, "to": many, "body": "x"}),
-            "at most 20",
         ),
         (
             json!({"account_id": f.gmail, "to": ["not an address"], "body": "x"}),
@@ -257,10 +233,10 @@ async fn trash_moves_and_forgets_messages() {
         .await;
     assert!(err.contains("delete_permanently"), "{err}");
 
-    // Larger batches run directly too
+    // Large batches run directly too
     let ids: Vec<String> = {
         let mut w = f.mail.world();
-        (0..11)
+        (0..150)
             .map(|i| {
                 let uid = w.deliver(
                     GMAIL,
@@ -272,33 +248,8 @@ async fn trash_moves_and_forgets_messages() {
             .collect()
     };
     let r = f.ok("trash_messages", json!({"ids": ids})).await;
-    assert!(r["message"].as_str().unwrap().contains("11"), "{r}");
+    assert!(r["message"].as_str().unwrap().contains("150"), "{r}");
     assert_eq!(f.mail.world().folder(GMAIL, "INBOX").messages.len(), 2);
-
-    // Per-call and daily caps
-    let too_many: Vec<String> = (1..=101)
-        .map(|u| format!("{}:1:{u}:INBOX", f.gmail))
-        .collect();
-    let err = f.err("trash_messages", json!({"ids": too_many})).await;
-    assert!(err.contains("at most 100"), "{err}");
-    f.t.state
-        .store
-        .audit(
-            "alice",
-            "trash",
-            Some(&f.gmail),
-            actions::TRASH_PER_DAY,
-            "ok",
-            None,
-        )
-        .unwrap();
-    let err = f
-        .err(
-            "trash_messages",
-            json!({"ids": [format!("{}:1:2:INBOX", f.gmail)]}),
-        )
-        .await;
-    assert!(err.contains("per day"), "{err}");
 }
 
 #[tokio::test]

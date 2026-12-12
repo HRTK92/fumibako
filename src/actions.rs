@@ -1,9 +1,7 @@
-//! Write actions and the limits that guard them.
+//! Write actions: drafts, sending, trash and permanent deletion.
 //!
-//! Every action runs as soon as it is called; Claude's own tool approval is the check. The
-//! limits below stop a runaway loop (or instructions injected through received mail) from doing
-//! much damage. The audit log records the action and how many messages it touched, never their
-//! content.
+//! Every action runs as soon as it is called; Claude's own tool approval is the check. The audit
+//! log records the action and how many messages it touched, never their content.
 
 use std::collections::BTreeMap;
 
@@ -21,13 +19,8 @@ use crate::server::AppState;
 use crate::store::MailAccount;
 
 pub const DRAFT_TTL_SECS: i64 = 7 * 86_400;
-pub const MAX_RECIPIENTS: usize = 20;
 pub const MAX_SUBJECT_CHARS: usize = 500;
 pub const MAX_BODY_CHARS: usize = 100_000;
-pub const SENDS_PER_HOUR: i64 = 10;
-pub const SENDS_PER_DAY: i64 = 50;
-pub const TRASH_PER_DAY: i64 = 200;
-pub const MAX_MESSAGES_PER_CALL: usize = 100;
 
 /// The content of a draft. Fixed once stored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -244,9 +237,6 @@ fn validate(c: &DraftContent) -> Result<(), String> {
     if n == 0 {
         return Err("add at least one recipient".into());
     }
-    if n > MAX_RECIPIENTS {
-        return Err(format!("at most {MAX_RECIPIENTS} recipients"));
-    }
     if c.subject.chars().any(char::is_control) {
         return Err("the subject must be one line".into());
     }
@@ -318,25 +308,6 @@ pub async fn send_draft(
     let (stored, content) = load_draft(state, user_id, draft_id)?;
     if stored.sent_at.is_some() {
         return Err("this draft has already been sent".into());
-    }
-    let t = now();
-    let hour = state
-        .store
-        .audit_count_since(user_id, "send", t - 3600)
-        .map_err(internal)?;
-    let day = state
-        .store
-        .audit_count_since(user_id, "send", t - 86_400)
-        .map_err(internal)?;
-    if hour >= SENDS_PER_HOUR {
-        return Err(format!(
-            "not sent: {SENDS_PER_HOUR} messages were already sent in the last hour; try again later"
-        ));
-    }
-    if day >= SENDS_PER_DAY {
-        return Err(format!(
-            "not sent: {SENDS_PER_DAY} messages were already sent today; try again tomorrow"
-        ));
     }
     send_now(state, user_id, &stored.id, &stored.account_id, &content).await
 }
@@ -432,9 +403,6 @@ fn parse_targets(
     if ids.is_empty() {
         return Err("give at least one message id".into());
     }
-    if ids.len() > MAX_MESSAGES_PER_CALL {
-        return Err(format!("at most {MAX_MESSAGES_PER_CALL} messages per call"));
-    }
     let accounts = state.store.list_mail_accounts(user_id).map_err(internal)?;
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -452,15 +420,6 @@ fn parse_targets(
 
 pub async fn trash(state: &AppState, user_id: &str, ids: &[String]) -> Result<Removed, String> {
     let targets = parse_targets(state, user_id, ids)?;
-    let today = state
-        .store
-        .audit_count_since(user_id, "trash", now() - 86_400)
-        .map_err(internal)?;
-    if today + targets.len() as i64 > TRASH_PER_DAY {
-        return Err(format!(
-            "not moved: at most {TRASH_PER_DAY} messages can be trashed per day ({today} so far)"
-        ));
-    }
     remove_messages(state, user_id, &targets, false).await
 }
 
@@ -607,11 +566,6 @@ mod tests {
         let mut bad = ok.clone();
         bad.subject = "a\r\nBcc: x@example.com".into();
         assert!(validate(&bad).is_err());
-        let mut many = ok.clone();
-        many.to = (0..=MAX_RECIPIENTS)
-            .map(|i| format!("u{i}@example.com"))
-            .collect();
-        assert!(validate(&many).is_err());
     }
 
     #[test]

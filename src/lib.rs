@@ -1,6 +1,6 @@
 //! fumibako: a mail MCP server for Gmail, iCloud and Outlook.com.
 //!
-//! - `actions`: write actions (drafts, send, trash, delete) and their limits
+//! - `actions`: write actions (drafts, send, trash, delete)
 //! - `auth`: OAuth authorization server (connections from Claude), CIMD, tokens
 //! - `mail`: mail server connections, providers, encrypted account storage, reading mail
 //! - `mcp`: MCP tools

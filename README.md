@@ -23,16 +23,9 @@ All six steps of the plan are implemented and tested against fake mail servers. 
 
 Reading never marks mail as read.
 
-### Write limits
+### Writes
 
-Sending, trashing and deleting run as soon as Claude calls them; Claude's own tool approval is the check. These limits stop a runaway loop or instructions hidden in received mail from doing much:
-
-| Action | Limit |
-| --- | --- |
-| Send | 10 an hour, 50 a day, 20 recipients per message |
-| Trash, delete permanently | 100 messages per call; trash 200 a day |
-
-`create_draft` lists recipients the user has never written to (`new_recipients`), so Claude can confirm before sending. Someone who only sent mail to the user does not count as known.
+Sending, trashing and deleting run as soon as Claude calls them, with no limits; Claude's own tool approval is the check. `create_draft` lists recipients the user has never written to (`new_recipients`), so Claude can confirm before sending. Someone who only sent mail to the user does not count as known.
 
 The account page shows an audit log, which records the action and count but never the content.
 
@@ -159,7 +152,7 @@ The first build downloads the IPADIC dictionary for lindera and embeds it in the
 | `src/auth/` | OAuth authorization server, CIMD, tokens and PKCE |
 | `src/mail/` | IMAP, SMTP, providers, Outlook OAuth, account storage, reading and writing mail, body cache |
 | `src/search.rs`, `src/sync.rs` | Search index and sync |
-| `src/actions.rs` | Drafts, sending, trash and deletion, with their limits |
+| `src/actions.rs` | Drafts, sending, trash and deletion |
 | `src/mcp/` | MCP tools |
 | `src/server/` | App state, router, startup |
 | `src/store/` | SQLite storage |

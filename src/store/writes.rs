@@ -127,16 +127,6 @@ impl Store {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-
-    /// Sum of `count` for successful entries of `action` since `since`, for rate limits.
-    pub fn audit_count_since(&self, user_id: &str, action: &str, since: i64) -> Result<i64> {
-        Ok(self.conn().query_row(
-            "SELECT COALESCE(SUM(count), 0) FROM audit_log
-             WHERE user_id = ?1 AND action = ?2 AND at > ?3 AND outcome = 'ok'",
-            params![user_id, action, since],
-            |r| r.get(0),
-        )?)
-    }
 }
 
 #[cfg(test)]
@@ -152,14 +142,16 @@ mod tests {
     }
 
     #[test]
-    fn audit_counts_only_successes() {
+    fn audit_log_is_per_user() {
         let s = store();
         s.audit("u1", "send", None, 1, "ok", None).unwrap();
         s.audit("u1", "send", None, 1, "error", None).unwrap();
         s.audit("u1", "trash", None, 5, "ok", None).unwrap();
         s.audit("u2", "send", None, 1, "ok", None).unwrap();
-        assert_eq!(s.audit_count_since("u1", "send", 0).unwrap(), 1);
-        assert_eq!(s.audit_count_since("u1", "trash", 0).unwrap(), 5);
-        assert_eq!(s.audit_log("u1", 10).unwrap().len(), 3);
+        let log = s.audit_log("u1", 10).unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].action, "trash");
+        assert_eq!(log[0].count, 5);
+        assert_eq!(s.audit_log("u2", 10).unwrap().len(), 1);
     }
 }
